@@ -8,6 +8,10 @@ and stops by itself. No model watches it.
   run.py status [RUN_DIR]            what is done, running, failed; pace; pages flagged for a look
   run.py skim [RUN_DIR]              before a run: one agent per chapter, in order, writes the next chapter's
                                      background note (context/<chapter>.md, given to every group of it); context.py
+  run.py status RUN_DIR --json       the same as JSON; --html writes RUN_DIR/status.html, one static page to open in a
+                                     browser. A working runner rewrites status.json and status.html on every pass
+  run.py cost [RUN_DIR]              tokens each group's agent used, by group, chapter and lane; money only if the
+                                     run folder has your own prices.toml (docs/operations.md). e.g. run.py cost runs/my-series
   run.py requeue [RUN_DIR] ID...     put groups back in the queue (a failed group, or one to be done again)
   touch RUN_DIR/PAUSE                no new group is started; the running ones finish; remove the file to carry on
 
@@ -19,7 +23,9 @@ them for the review tool.
 
 New groups stop being started when: a PAUSE file exists; free disk falls under `min_free_gb`; the `[stop]` command
 says so (an allowance or budget check of your own); five groups in a row end within five minutes with no page; or
-the queue is empty. The run ends once nothing is running.
+the queue is empty. The run ends once nothing is running. A group whose agent has written nothing for
+`idle_minutes` is reported, and stopped if `idle_stop` is set; `[notify] heartbeat` lets a monitor elsewhere notice
+that the runner itself has stopped (docs/operations.md).
 """
 from __future__ import annotations
 
@@ -40,6 +46,10 @@ import tomllib
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 IMAGES = (".png", ".jpg", ".jpeg", ".webp")
+sys.path.insert(0, HERE)
+import ledger  # noqa: E402  (rig/ledger.py: what the agents' own output says they used)
+import watch  # noqa: E402  (rig/watch.py: when an agent last wrote anything; the heartbeat)
+import statuspage  # noqa: E402  (rig/statuspage.py: status.json and status.html)
 GLOSSARY_KEYS = ("characters", "terms", "signs", "effects")
 DEFAULTS = {
     "pages": {"dir": "", "only": [], "rights_confirmed": False},
@@ -55,6 +65,9 @@ DEFAULTS = {
     "schedule": {"stop_at": 95.0, "margin": 1.25, "min_hours_left": 0.75, "end_before_reset_minutes": 45},
     "context": {"max_words": 150, "skim_command": "", "skim_height": 1400},
 }
+# Run operations (docs/operations.md). Kept apart from the table above so each setting is added in one place.
+DEFAULTS["run"].update(max_usd=0.0, idle_minutes=0.0, idle_stop=False)
+DEFAULTS["notify"].update(heartbeat="", digest_hours=0.0)
 LANE = {"agent": "", "name": "", "usage": "", "rate": 5.0, "workers": 0, "max_window_hours": 16.0, "stop_at": 0.0}
 MODES = {
     "full": ("FULL MODE: every balloon, caption, loose line, aside and story-carrying sign is translated and lettered, AND "
@@ -84,6 +97,12 @@ max_paid_calls = 0         # stop starting groups once this run's agents have ma
 translation_check = 0      # 0 = off. N = on every Nth page of a chapter (1 = every page) a second model, which should be
                            # from another family than the page agent, is asked whether the English says what the
                            # Japanese says: one paid reader call a page, findings go to the reviewer. See docs/review.md
+max_usd = 0                # stop starting groups once this run's agents have used this much money in tokens, by
+                           # the prices YOU put in prices.toml in this folder; 0 = no cap, and with no price file
+                           # it is not enforced. `run.py cost` shows the tokens either way. See docs/operations.md
+idle_minutes = 0           # report a group whose agent has written nothing (no line of output, no file changed in
+                           # its folder) for this long; 0 = off. Read docs/operations.md before choosing a figure
+idle_stop = false          # true = also stop such a group and file it as failed, instead of only reporting it
 
 [agent]
 # Started in the group folder, where brief.txt is the whole task. Any agent CLI that takes a prompt and can run
@@ -124,6 +143,10 @@ preset = ""                # e.g. "lossless": pack each finished chapter into li
 
 [notify]
 command = ""               # optional: run when the run ends or pauses itself, with the message in $RIG_MESSAGE
+heartbeat = ""             # optional: a URL fetched, or a command run, on every pass of the runner, so that a
+                           # monitor outside this machine notices when it stops coming (runner killed, machine
+                           # asleep). A URL is fetched as given; nothing about the run is sent with it
+digest_hours = 0           # optional: every this many hours, one line of progress through the command above
 '''
 
 
@@ -215,6 +238,10 @@ class Run:
         self._stop = {"at": 0.0, "why": None}
         self._lock = None
         self._pack_failed = set()
+        self._said = {}                                             # things said once a run, not every pass
+        self.now = time.time                                        # the clock of the idle watchdog and the digest (tests set it)
+        self._pass_at = self._digest_at = None
+        self._awake = 0.0                                           # when the runner last came back from not running
 
     # ---- small things
     def path(self, p):
@@ -343,7 +370,7 @@ class Run:
                     ImageOps.exif_transpose(im).convert("RGB").save(dst)    # a scan saved turned, with the turn only in its metadata
             launcher = os.path.join(d, "mt")
             with open(launcher, "w") as f:
-                f.write("#!/bin/sh\nexport MT_USAGE_LOG=" + shlex.quote(os.path.join(gd, "image-calls.jsonl")) + "\nexec "
+                f.write("#!/bin/sh\nexport MT_USAGE_LOG=" + shlex.quote(os.path.join(gd, "image-calls.jsonl")) + self.budget_exports(g) + "\nexec "
                         + shlex.quote(self.python) + " " + shlex.quote(os.path.join(self.skill, "tools", "mt.py")) + ' "$@"\n')
             os.chmod(launcher, 0o755)
             folders.append(d)
@@ -509,6 +536,8 @@ class Run:
                 g["paid_calls"] = sum(1 for line in f if line.strip())
         except OSError:
             g["paid_calls"] = 0
+        g["usage"] = ledger.read_group(gd)                          # tokens, from whatever the agent's tool wrote; "unknown" if nothing
+        g.pop("idle_minutes", None)
         g.update(status="failed" if missing else "done", missing=missing, new_glossary=new, flags=flagged)
         if entries:
             mp = os.path.join(self.root, "review", "pages.json")
@@ -756,10 +785,12 @@ class Run:
         workers, limit = int(self.cfg["run"]["workers"]), float(self.cfg["run"]["max_minutes"]) * 60
         cap = int(self.cfg["run"]["max_paid_calls"])
         pause = os.path.join(self.root, "PAUSE")
+        self._paid_now = lambda: self.paid_calls(q, t0)             # for the figures a group's launcher hands its agent
         while True:
             passes += 1
             try:
                 self.take_requeues(q)
+                self.pulse(q, t0)
                 for g in q:
                     if g["status"] != "running":
                         continue
@@ -790,6 +821,11 @@ class Run:
                         self.finish(g)
                         g["why"] = f"stopped after {self.cfg['run']['max_minutes']} min"
                         self.say(g["id"], "stopped: ran past the time limit")
+                    elif (quiet := self.idle(g)):
+                        self.kill(g)
+                        self.finish(g)
+                        g["why"] = quiet
+                        self.say(g["id"], quiet)
                 running = [g for g in q if g["status"] == "running"]
                 todo = [g for g in q if g["status"] == "todo"]
                 if os.path.exists(pause):
@@ -800,6 +836,8 @@ class Run:
                     why = "queue empty"
                 elif cap and self.paid_calls(q, t0) >= cap:
                     why = f"[run] max_paid_calls reached ({self.paid_calls(q, t0)} image-model and reader calls this run)"
+                elif (over := self.over_budget(q, t0)):
+                    why = over
                 else:
                     why = self.stop_command()
                 hold = None
@@ -818,6 +856,7 @@ class Run:
                         self.say(g["id"], "started", f"({len(g['pages'])} pages)")
                 dump(q, self.queue_path)
                 self.pack(q)
+                self.write_status(q, why, hold)
                 if why and not any(g["status"] == "running" for g in q):
                     self.summary(q, t0, why)
                     break
@@ -835,6 +874,7 @@ class Run:
                  f"pages lettered: {pages} in {len(mine)} groups; failed groups: {sum(g['status'] == 'failed' for g in mine)}; "
                  f"paid image and reader calls: {sum(g.get('paid_calls', 0) for g in mine)}",
                  f"left in the queue: {sum(len(g['pages']) for g in q if g['status'] == 'todo')} pages in {sum(g['status'] == 'todo' for g in q)} groups"]
+        lines += self.token_lines(mine)
         with open(os.path.join(self.root, "last-run.txt"), "w") as f:
             f.write("\n".join(lines) + "\n")
         with open(os.path.join(self.root, "runs.log"), "a") as f:
@@ -842,8 +882,26 @@ class Run:
         self.say("runner end:", why)
         self.notify(f"Run finished: {pages} pages lettered; {why}")
 
-    def status(self):
+    def write_status(self, q, why, hold):
+        """status.json and status.html, whole, once a pass. A page that cannot be written must not hold the run up."""
+        try:
+            statuspage.write(self.root, statuspage.snapshot(self, q, why, hold, live=True))
+        except Exception as e:  # noqa: BLE001
+            if not self._said.get("status page"):
+                self._said["status page"] = True
+                self.say("the status page could not be written (the run carries on):", repr(e)[:200])
+
+    def status(self, forms=()):
         q = self.queue()
+        if forms:
+            snap = statuspage.snapshot(self, q, live=bool(self.other_runner()))
+            if "--html" in forms:
+                path = statuspage.write(self.root, snap, also_json=False)
+                if "--json" not in forms:
+                    print(path)
+            if "--json" in forms:
+                print(json.dumps(snap, indent=1, ensure_ascii=False))
+            return
         by = lambda s: [g for g in q if g["status"] == s]  # noqa: E731
         done, fail, runn, todo = by("done"), by("failed"), by("running"), by("todo")
         got = sum(len(g["pages"]) - len(g.get("missing", [])) for g in done + fail)
@@ -852,16 +910,151 @@ class Run:
             mins = sorted((g["ended"] - g["started"]) / 60 for g in done)
             calls = sum(g.get("paid_calls", 0) for g in done)
             print(f"minutes a group: median {mins[len(mins) // 2]:.0f}, longest {mins[-1]:.0f}   |   paid calls: {calls} ({calls / max(1, got):.1f} a page)")
+        t = ledger.total(self.tokens_of(g) for g in done + fail + runn)
+        if t:
+            print(f"agent tokens: input {t['input']:,}, cached input {t['cache_read']:,}, output {t['output']:,}   |   breakdown: run.py cost")
         print(f"free disk: {self.free_gb():.1f} GB; PAUSE file: {'yes' if os.path.exists(os.path.join(self.root, 'PAUSE')) else 'no'}")
         flagged = [f"{g['chapter']}/{s}" for g in q for s in (g.get("flags") or {})]
         if flagged:
             print(f"pages with something to look at ({len(flagged)}):", ", ".join(flagged[:20]) + (" ..." if len(flagged) > 20 else ""))
+        quiet = [f"{g['id']} ({g['idle_minutes']} min)" for g in runn if g.get("idle_minutes")]
+        if quiet:
+            print("running but written nothing lately:", ", ".join(quiet))
         if fail:
             print("failed:", ", ".join(f"{g['id']} ({g.get('why') or 'missing ' + ','.join(g.get('missing', []))})" for g in fail[:12]))
         log = os.path.join(self.root, "run.log")
         if os.path.exists(log):
             with open(log) as f:
                 print("last log lines:\n" + "".join("  " + line for line in f.readlines()[-5:]), end="")
+
+    # ---- run operations: what the agents used (docs/operations.md)
+    def tokens_of(self, g):
+        """A group's token usage: read now while it runs (or for a group filed before the ledger existed), else as filed."""
+        if g["status"] != "running" and isinstance(g.get("usage"), dict):
+            return g["usage"]
+        return ledger.read_group(self.gdir(g))
+
+    def over_budget(self, q, t0):
+        """Why no group may start: [run] max_usd is set and this run's agents have reached it by the operator's prices."""
+        cap = float(self.cfg["run"]["max_usd"])
+        if not cap:
+            return None
+        try:
+            prices = ledger.load_prices(self.root)
+        except ValueError as e:
+            return f"[run] max_usd cannot be checked: {e}"
+        if not prices:
+            if not self._said.get("no prices"):
+                self._said["no prices"] = True
+                self.say("[run] max_usd is set but the run folder has no prices.toml: it is not enforced")
+            return None
+        mine = [g for g in q if g["status"] == "running" or (g["status"] in ("done", "failed") and g.get("ended", 0) >= t0)]
+        spent = sum(ledger.money(self.tokens_of(g), prices, g.get("agent") or "")[0] or 0.0 for g in mine)
+        return f"[run] max_usd reached (${spent:,.2f} of agent tokens this run, by prices.toml)" if spent >= cap else None
+
+    def token_lines(self, groups):
+        """A line for the end-of-run summary: tokens, and money when the operator gave prices."""
+        t = ledger.total(self.tokens_of(g) for g in groups)
+        if t is None:
+            return []
+        line = f"agent tokens: input {t['input']:,}, cached input {t['cache_read']:,}, cache write {t['cache_write']:,}, output {t['output']:,}"
+        try:
+            prices = ledger.load_prices(self.root)
+        except ValueError:
+            prices = None
+        if prices:
+            usd = [ledger.money(self.tokens_of(g), prices, g.get("agent") or "")[0] for g in groups]
+            line += f"; ${sum(x for x in usd if x is not None):,.2f} by prices.toml"
+        return [line]
+
+    # ---- run operations: what the launcher tells the agent (mtlib/runline.py prints it after every mt command)
+    def budget_exports(self, g):
+        """More variables for the `mt` launcher's export line: when the group started, its time limit, the run's
+        paid calls so far and their cap, and the pages in the group."""
+        paid = getattr(self, "_paid_now", lambda: 0)()
+        return (f" MT_RIG_STARTED={int(time.time())} MT_RIG_MAX_MINUTES={float(self.cfg['run']['max_minutes']):g}"
+                f" MT_RIG_PAID_CAP={int(self.cfg['run']['max_paid_calls'])} MT_RIG_PAID_BEFORE={paid} MT_RIG_PAGES={len(g['pages'])}")
+
+    # ---- run operations: a stuck agent, a dead runner (docs/operations.md)
+    def idle(self, g):
+        """Report a running group whose agent has written nothing for [run] idle_minutes. Returns the reason to stop
+        it when [run] idle_stop is set, else None. Time the runner itself was not running is not the agent's."""
+        mins = float(self.cfg["run"]["idle_minutes"])
+        if mins <= 0:
+            g.pop("idle_minutes", None)
+            return None
+        quiet = (self.now() - max(watch.last_activity(self.gdir(g)), g.get("started", 0), self._awake)) / 60
+        if quiet < mins:
+            if g.pop("idle_minutes", None) is not None:
+                self.say(g["id"], "is writing again")
+            return None
+        why = f"its agent wrote nothing for {quiet:.0f} min ([run] idle_minutes = {mins:g})"
+        if self.cfg["run"]["idle_stop"]:
+            return "stopped: " + why
+        if "idle_minutes" not in g:                                 # said once for each quiet spell, not every pass
+            self.say(g["id"], "IDLE:", why)
+            self.notify(f"Group {g['id']} may be stuck: {why}")
+        g["idle_minutes"] = round(quiet)
+        return None
+
+    def pulse(self, q, t0):
+        """Once a pass: notice that the runner itself was not running, send the heartbeat, send the digest when due."""
+        now = self.now()
+        if self._pass_at is None:
+            self._awake = now                                       # a runner just started cannot say what its agents did before it
+        elif now - self._pass_at > max(300.0, 10 * float(self.cfg["run"]["poll_seconds"])):
+            self._awake = now
+            self.say(f"the runner made no pass for {(now - self._pass_at) / 60:.0f} min (the machine slept, or a pass was held up); "
+                     "the agents' quiet time is counted from now")
+        self._pass_at = now
+        target = str(self.cfg["notify"]["heartbeat"]).strip()
+        if target:
+            err = watch.beat(target, self.root)
+            if bool(err) != bool(self._said.get("heartbeat")):
+                self.say("heartbeat failing (the run carries on):" if err else "heartbeat answering again", err or "")
+            self._said["heartbeat"] = err
+        hours = float(self.cfg["notify"]["digest_hours"])
+        if self._digest_at is None:
+            self._digest_at = now
+        if hours > 0 and now - self._digest_at >= hours * 3600:
+            self._digest_at = now
+            text = self.digest(q, t0, now)
+            self.say(text)
+            self.notify(text)
+
+    def digest(self, q, t0, now):
+        mine = [g for g in q if g.get("ended", 0) >= t0 and g["status"] in ("done", "failed")]
+        running = [g for g in q if g["status"] == "running"]
+        text = (f"Run digest after {(now - t0) / 3600:.1f} h: {sum(len(g['pages']) - len(g.get('missing', [])) for g in mine)} pages lettered "
+                f"in {len(mine)} groups, {sum(g['status'] == 'failed' for g in mine)} failed; {len(running)} groups running, "
+                f"{sum(g['status'] == 'todo' for g in q)} to do; {self.paid_calls(q, t0)} paid calls")
+        quiet = [g["id"] for g in running if g.get("idle_minutes")]
+        if quiet:
+            text += f"; written nothing lately: {', '.join(quiet)}"
+        t = ledger.total(self.tokens_of(g) for g in mine + running)
+        if t:
+            text += f"; agent tokens: input {t['input']:,}, cached input {t['cache_read']:,}, output {t['output']:,}"
+        return text
+
+    def cost(self):
+        """Tokens per group, chapter and lane, for every attempt of every group that has started; money only with prices."""
+        q = load(self.queue_path, None) or []
+        known = {g["id"]: g for g in q}
+        rows = [{"id": g["id"], "chapter": g["chapter"], "agent": g.get("agent") or "?", "status": g["status"], "usage": self.tokens_of(g)}
+                for g in q if g["status"] in ("running", "done", "failed")]
+        old = os.path.join(self.root, "groups", ".old")              # attempts set aside by `requeue`: their tokens were used too
+        for name in sorted(os.listdir(old), key=nat) if os.path.isdir(old) else []:
+            g = known.get(name.rsplit(".", 1)[0], {})
+            rows.append({"id": name.rsplit(".", 1)[0] + " (earlier attempt)", "chapter": g.get("chapter", "?"), "agent": g.get("agent") or "?",
+                         "status": "set aside", "usage": ledger.read_group(os.path.join(old, name))})
+        if not rows:
+            print("no group has started yet: nothing to count")
+            return
+        try:
+            prices = ledger.load_prices(self.root)
+        except ValueError as e:
+            sys.exit(str(e))
+        print(ledger.report(rows, prices))
 
     def requeue(self, ids):
         q = self.queue()
@@ -923,6 +1116,10 @@ def main(argv):
             return
         root = rest[0] if rest and os.path.exists(os.path.join(rest[0], "run.toml")) else "."
         return context.skim(Run(root), rest[1:] if root != "." else rest)
+    if cmd == "cost":
+        if len(rest) > 1 or any(x.startswith("-") for x in rest):
+            sys.exit("usage: run.py cost [RUN_DIR]     e.g. run.py cost runs/my-series")
+        return Run(rest[0] if rest else ".").cost()
     if cmd in ("run", "status"):
         lane = None
         for i, x in enumerate(rest):
@@ -932,10 +1129,12 @@ def main(argv):
             if x.startswith("--lane="):
                 lane, rest = x.split("=", 1)[1], rest[:i] + rest[i + 1:]
                 break
+        forms = [x for x in rest if cmd == "status" and x in ("--json", "--html")]
+        rest = [x for x in rest if x not in forms]
         if len(rest) > 1 or any(x.startswith("-") for x in rest):
-            sys.exit(f"usage: run.py {cmd} [RUN_DIR] [--lane NAME]")
+            sys.exit(f"usage: run.py {cmd} [RUN_DIR] [--lane NAME]" + (" [--json] [--html]     e.g. run.py status runs/my-series --html" if cmd == "status" else ""))
         run = Run(rest[0] if rest else ".", lane)
-        return run.run() if cmd == "run" else run.status()
+        return run.run() if cmd == "run" else run.status(forms)
     sys.exit(f"unknown command {cmd}; see run.py --help")
 
 

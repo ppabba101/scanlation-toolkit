@@ -14,6 +14,12 @@ judged not good enough.
 
 In `run.toml` wrap a command that contains double quotes in `'''triple single quotes'''`.
 
+`run.py cost` reads the tokens a group used from the structured output its tool left in the group folder
+([docs/operations.md](../docs/operations.md)). The Claude Code line and both wrappers already leave it. The Codex
+line above does not, so its groups' tokens are reported as unknown; adding `--json -o report.txt` after
+`codex exec` makes it print its event stream into `agent.log` and keep the final report as text. That form is
+from Codex's documentation and has not been run here.
+
 What each needs to know:
 
 - **Codex CLI.** Give the effort on the command line; left out, it comes from the user's config file. Session

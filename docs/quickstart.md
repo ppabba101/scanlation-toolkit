@@ -76,13 +76,14 @@ $EDITOR runs/my-series/run.toml            # confirm your right to the pages; th
 $EDITOR runs/my-series/series.md           # this series' own rules: names, honorifics, tone
 python rig/run.py skim runs/my-series      # optional: a short background note per chapter (context.md)
 python rig/run.py run runs/my-series       # safe to stop and start again
-python rig/run.py status runs/my-series
+python rig/run.py status runs/my-series    # or open runs/my-series/status.html, which the runner keeps up to date
 python skills/manga-localize/tools/review.py serve runs/my-series
 ```
 
 Start with `workers = 1`, one short chapter (`only = ["ch-001"]`) and a `max_paid_calls` you are comfortable
 with: that cap stops new groups once the run's agents have made that many image-model and reader calls. It does
-not cap what the agents themselves cost. Look at every page of it before starting more: the first chapter
+not cap what the agents themselves cost: `run.py cost` shows the tokens they used, and `max_usd` caps them by
+prices you supply ([operations.md](operations.md)). Look at every page of it before starting more: the first chapter
 is where you find what `series.md` and the glossary need to say. Tested agent command lines are in
 [`rig/agent-commands.md`](../rig/agent-commands.md).
 

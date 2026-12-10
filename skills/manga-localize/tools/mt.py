@@ -29,6 +29,8 @@ from mtlib import judge  # noqa: E402
 
 
 def main() -> None:
+    from mtlib import runline                                       # in a chapter run, each command ends with one line: time used of
+    runline.begin(sys.argv[1:])                                     # the limit, paid calls of the cap. Run by hand it does nothing
     p = argparse.ArgumentParser(prog="mt", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
