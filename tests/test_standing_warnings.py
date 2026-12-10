@@ -1,6 +1,7 @@
 """A name that would be set too small is broken once, not shrunk; and a warning the typesetter left standing on a
 finished page reaches the reviewer. Pages are drawn here; no model, no network."""
 import json
+import collections
 import os
 import subprocess
 import sys
@@ -42,8 +43,7 @@ def test_the_name_rule_is_the_same_sentence_wherever_an_agent_reads_it():
                     text = words(os.path.join(folder, name))
                     assert "never hyphenated" not in text and "NEVER hyphenate" not in text and "smaller on one line" not in text, name
     rig_brief = open(os.path.join(ROOT, "rig", "brief-head.txt"), encoding="utf-8").read()
-    rig_brief.format(n=1, g="g", folders="p001", first=1, last=1, total=1, chapter="c", skill="s", mode="m", w=1, h=1, k=1.0,
-                     minsize=8, gscale=1, gstep=50, odd="", series="")      # the rule's quotes and brackets are not placeholders
+    rig_brief.format_map(collections.defaultdict(float))           # the rule's quotes and brackets are not placeholders
 
 
 def name_page(d, lines, **more):
