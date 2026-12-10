@@ -88,10 +88,11 @@ PRESETS = {
 }
 LADDER = [(0, 95), (0, 90), (0, 85), (0, 80), (2400, 85), (2400, 78), (2000, 82), (2000, 75), (1800, 75), (1600, 75),
           (1600, 65), (1400, 65), (1200, 60), (1000, 55), (1000, 45), (800, 45), (800, 35)]      # (max height, quality)
-# Grey levels of 255 a block's average may differ by in `verify` for a lossy archive. Measured on eighteen pages
-# (drawn ones and four scans, at 900, 1800 and 2800 px high, in WebP, JPEG and AVIF, every lossy preset): an unchanged
-# page differed by at most 10 (a saturated colour edge on a small page; 2 to 7 on grey pages), a page with one short
-# word of small type changed by 46 or more. A starting value, not a limit proven on a library; --tolerance overrides it.
+# Grey levels of 255 a block's average may differ by in `verify` for a lossy archive. Measured on six pages (four drawn,
+# two of the example scans), each at 900, 1800 and 2800 px high, in WebP, JPEG and AVIF with every lossy preset: an
+# unchanged page differed by at most 10 (a saturated colour edge on a small page; 2 to 7 on grey pages), a page with
+# one short word of small type changed by 46 or more, and one with a single 6 px dot added by as little as 11, which
+# passes. A starting value, not a limit proven on a library; --tolerance overrides it.
 TOLERANCE = 24
 SOURCE_TYPES = "http://cv.iptc.org/newscodes/digitalsourcetype/"
 INFO_TAGS = ("translator", "language", "tags", "summary", "count", "web", "date", "notes")

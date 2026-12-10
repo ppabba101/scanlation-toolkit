@@ -133,11 +133,12 @@ packs, and an archive that does not match never gets the archive's name.
 
 - With `--preset original` or `lossless`, or no option, every pixel must be equal.
 - A lossy archive cannot match pixel for pixel. Give its `--preset` (or `--tolerance T`): both pages are averaged
-  over small blocks and no block may differ by more than 24 grey levels of 255. On eighteen test pages (drawn
-  ones and four scans, at three sizes, in WebP, JPEG and AVIF) an unchanged page differed by at most 10, and a
-  page with one short word changed differed by 46 or more. So it catches a wrong, missing or reordered page and a
-  page whose wording changed after packing; a change of a few pixels passes. The number is a starting value from
-  those pages, not a limit proven on a library.
+  over small blocks and no block may differ by more than 24 grey levels of 255. On six test pages (four drawn,
+  two of the example scans), each at three sizes, in WebP, JPEG and AVIF, an unchanged page differed by at most
+  10, a page with one short word changed differed by 46 or more, and a page with a single 6-pixel dot added
+  differed by as little as 11. So it catches a wrong, missing or reordered page and a page whose wording changed
+  after packing; a change of a few pixels passes. The number is a starting value from those pages, not a limit
+  proven on a library.
 
 ## All `[pack]` settings
 
