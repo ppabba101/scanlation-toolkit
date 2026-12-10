@@ -72,7 +72,7 @@ def squeeze_of(rep: dict, raw: dict) -> float:
 
 def blocks(report: dict, job: dict, base_dir: str, inventory=None) -> list[dict]:
     """One block a set region, in the pixels of the finished page: its line rectangles as the report places them."""
-    from .letter import find_font, font_at
+    from .letter import _font_by_name, font_at
     S = float(report.get("scale") or 1.0)
     raws = {r.get("id"): r for r in job.get("regions") or [] if isinstance(r, dict)}
     styles = _styles(job, base_dir)
@@ -93,11 +93,13 @@ def blocks(report: dict, job: dict, base_dir: str, inventory=None) -> list[dict]
              "lines": list(rep.get("lines") or []), "sx": squeeze_of(rep, raw), "polys": [], "raw": raw, "rep": rep, "S": S,
              "plain": rep.get("mode") == "fit" and not effect and role not in LOUD_ROLES and not rep.get("rotated")}
         if rep.get("mode") == "fit" and rep.get("shape_c") and b["lines"] and b["size"]:
-            try:
-                font = font_at(find_font(str(rep.get("font")), job.get("fonts") or {}, base_dir), float(b["size"]) * S)
-            except SystemExit:
-                font = None                                     # the face is not on this machine: nothing to measure the lines with
-            if font is not None:
+            # the report names the face by file name: look it up where the typesetter keeps and finds faces
+            name = str(rep.get("font") or "")
+            path = next((p for p in (os.path.join(base_dir, name), _font_by_name().get(name.lower())) if p and os.path.isfile(p)), None)
+            font = font_at(path, float(b["size"]) * S) if path else None
+            if font is None:
+                b["unmeasured"] = f"the face {name} is not on this machine"
+            else:
                 cap = font.getbbox("H", anchor="ls")
                 spacing = float(raw.get("line_spacing") or st.get("line_spacing") or (job.get("defaults") or {}).get("line_spacing") or 1.12)
                 off = rep.get("offset_from_shape_centre") or (0, 0)
@@ -224,9 +226,12 @@ def interior_of(b: dict, base_dir: str, shape, masks_dir: str | None) -> np.ndar
 
 
 def layout_findings(report: dict, job: dict, base_dir: str, page_rgb: np.ndarray, ink: np.ndarray | None, inventory=None,
-                    names=None, masks_dir: str | None = None) -> list[dict]:
+                    names=None, masks_dir: str | None = None, unmeasured: dict | None = None) -> list[dict]:
+    """The findings. `unmeasured`, when given, is filled with {region id: why its block could not be placed}."""
     shape = page_rgb.shape[:2]
     bs = blocks(report, job, base_dir, inventory)
+    if unmeasured is not None:
+        unmeasured.update({b["id"]: b["unmeasured"] for b in bs if b.get("unmeasured")})
     if ink is not None:
         attribute(bs, ink)
     k = max(1.0, shape[0] / 1170.0)                             # pixel limits are stated for a page 1170 px high
@@ -240,8 +245,12 @@ def layout_findings(report: dict, job: dict, base_dir: str, page_rgb: np.ndarray
     grey = cv2.cvtColor(page_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
     # ---- text-overlap
     typeset = [b for b in bs if b["polys"] and not b["effect"]]
+    span = {b["id"]: (np.concatenate(b["polys"]).min(axis=0), np.concatenate(b["polys"]).max(axis=0)) for b in typeset}
     for i, a in enumerate(typeset):
         for b in typeset[i + 1:]:
+            (a0, a1), (b0, b1) = span[a["id"]], span[b["id"]]
+            if a0[0] > b1[0] or b0[0] > a1[0] or a0[1] > b1[1] or b0[1] > a1[1]:
+                continue                                        # their boxes are apart: nothing to compare pixel by pixel
             both = rasters[a["id"]] & rasters[b["id"]]
             if both.sum() >= 4:
                 box = _box(both, a["S"])

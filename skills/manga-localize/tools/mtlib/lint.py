@@ -560,8 +560,10 @@ def cmd_lint(a) -> None:
         ink, source = lintlayout.lettering_mask(page, layer, under)
         if ink is None:
             skipped["lettering pixels"] = source + "; blocks are placed from the report alone, which is less exact"
-        found = lintlayout.layout_findings(report, job, base, page, ink, inventory, glossary_names(glossary)[0], a.masks)
-        findings += found
+        unmeasured: dict = {}
+        findings += lintlayout.layout_findings(report, job, base, page, ink, inventory, glossary_names(glossary)[0], a.masks, unmeasured)
+        if unmeasured:
+            skipped["blocks of " + ", ".join(sorted(unmeasured))] = sorted(set(unmeasured.values()))[0] + ": only `squeezed` and `size-spread` were checked for them"
         n_set = sum(isinstance(r, dict) and r.get("status") == "set" for r in report["regions"])
         measured = f"; {n_set} set block(s) measured" + (f" on {source}" if ink is not None else "")
     print_findings(findings)

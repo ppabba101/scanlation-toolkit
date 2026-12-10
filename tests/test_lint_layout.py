@@ -200,6 +200,16 @@ def test_without_the_layer_the_cleaned_page_is_used_and_a_stale_layer_is_refused
     assert [(f["code"], f["region"]) for f in got] == [("crosses-outline", "b1")], "the report alone still places the block outside its balloon"
 
 
+def test_a_block_set_in_a_face_this_machine_lacks_is_named_as_not_measured(tmp_path):
+    d = page(tmp_path, [{**CLEAN[0], "scale_x": 0.8}, CLEAN[1]])
+    rep = json.load(open(d / "final.png.letter.json"))
+    rep["regions"][0]["font"] = "A-Licensed-Face-Elsewhere.otf"
+    (d / "final.png.letter.json").write_text(json.dumps(rep))
+    r, got = lint(d)
+    assert [(f["code"], f["region"]) for f in got] == [("squeezed", "b1")], "what needs no font is still checked"
+    assert "not run: blocks of b1" in r.stdout and "A-Licensed-Face-Elsewhere.otf is not on this machine" in r.stdout and r.stderr == "", r.stdout + r.stderr
+
+
 def test_lint_says_what_to_do_when_the_page_has_no_report(tmp_path):
     d = page(tmp_path, CLEAN[:1])
     os.remove(d / "final.png.letter.json")
