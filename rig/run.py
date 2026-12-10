@@ -6,6 +6,8 @@ and stops by itself. No model watches it.
   run.py run [RUN_DIR] [--lane NAME] work through the queue; safe to stop and start again (state is in queue.json).
                                      --lane: with that [lanes.NAME] agent, stopping by its allowance (see schedule.py)
   run.py status [RUN_DIR]            what is done, running, failed; pace; pages flagged for a look
+  run.py status RUN_DIR --json       the same as JSON; --html writes RUN_DIR/status.html, one static page to open in a
+                                     browser. A working runner rewrites status.json and status.html on every pass
   run.py cost [RUN_DIR]              tokens each group's agent used, by group, chapter and lane; money only if the
                                      run folder has your own prices.toml (docs/operations.md)
   run.py requeue [RUN_DIR] ID...     put groups back in the queue (a failed group, or one to be done again)
@@ -45,6 +47,7 @@ IMAGES = (".png", ".jpg", ".jpeg", ".webp")
 sys.path.insert(0, HERE)
 import ledger  # noqa: E402  (rig/ledger.py: what the agents' own output says they used)
 import watch  # noqa: E402  (rig/watch.py: when an agent last wrote anything; the heartbeat)
+import statuspage  # noqa: E402  (rig/statuspage.py: status.json and status.html)
 GLOSSARY_KEYS = ("characters", "terms", "signs", "effects")
 DEFAULTS = {
     "pages": {"dir": "", "only": [], "rights_confirmed": False},
@@ -828,6 +831,7 @@ class Run:
                         self.say(g["id"], "started", f"({len(g['pages'])} pages)")
                 dump(q, self.queue_path)
                 self.pack(q)
+                self.write_status(q, why, hold)
                 if why and not any(g["status"] == "running" for g in q):
                     self.summary(q, t0, why)
                     break
@@ -853,8 +857,26 @@ class Run:
         self.say("runner end:", why)
         self.notify(f"Run finished: {pages} pages lettered; {why}")
 
-    def status(self):
+    def write_status(self, q, why, hold):
+        """status.json and status.html, whole, once a pass. A page that cannot be written must not hold the run up."""
+        try:
+            statuspage.write(self.root, statuspage.snapshot(self, q, why, hold, live=True))
+        except Exception as e:  # noqa: BLE001
+            if not self._said.get("status page"):
+                self._said["status page"] = True
+                self.say("the status page could not be written (the run carries on):", repr(e)[:200])
+
+    def status(self, forms=()):
         q = self.queue()
+        if forms:
+            snap = statuspage.snapshot(self, q, live=bool(self.other_runner()))
+            if "--html" in forms:
+                path = statuspage.write(self.root, snap, also_json=False)
+                if "--json" not in forms:
+                    print(path)
+            if "--json" in forms:
+                print(json.dumps(snap, indent=1, ensure_ascii=False))
+            return
         by = lambda s: [g for g in q if g["status"] == s]  # noqa: E731
         done, fail, runn, todo = by("done"), by("failed"), by("running"), by("todo")
         got = sum(len(g["pages"]) - len(g.get("missing", [])) for g in done + fail)
@@ -863,6 +885,9 @@ class Run:
             mins = sorted((g["ended"] - g["started"]) / 60 for g in done)
             calls = sum(g.get("paid_calls", 0) for g in done)
             print(f"minutes a group: median {mins[len(mins) // 2]:.0f}, longest {mins[-1]:.0f}   |   paid calls: {calls} ({calls / max(1, got):.1f} a page)")
+        t = ledger.total(self.tokens_of(g) for g in done + fail + runn)
+        if t:
+            print(f"agent tokens: input {t['input']:,}, cached input {t['cache_read']:,}, output {t['output']:,}   |   breakdown: run.py cost")
         print(f"free disk: {self.free_gb():.1f} GB; PAUSE file: {'yes' if os.path.exists(os.path.join(self.root, 'PAUSE')) else 'no'}")
         flagged = [f"{g['chapter']}/{s}" for g in q for s in (g.get("flags") or {})]
         if flagged:
@@ -1068,10 +1093,12 @@ def main(argv):
             if x.startswith("--lane="):
                 lane, rest = x.split("=", 1)[1], rest[:i] + rest[i + 1:]
                 break
+        forms = [x for x in rest if cmd == "status" and x in ("--json", "--html")]
+        rest = [x for x in rest if x not in forms]
         if len(rest) > 1 or any(x.startswith("-") for x in rest):
-            sys.exit(f"usage: run.py {cmd} [RUN_DIR] [--lane NAME]")
+            sys.exit(f"usage: run.py {cmd} [RUN_DIR] [--lane NAME]" + (" [--json] [--html]     e.g. run.py status runs/my-series --html" if cmd == "status" else ""))
         run = Run(rest[0] if rest else ".", lane)
-        return run.run() if cmd == "run" else run.status()
+        return run.run() if cmd == "run" else run.status(forms)
     sys.exit(f"unknown command {cmd}; see run.py --help")
 
 

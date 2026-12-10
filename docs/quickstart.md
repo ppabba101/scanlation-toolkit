@@ -75,7 +75,7 @@ python rig/run.py init runs/my-series --pages /path/to/chapters
 $EDITOR runs/my-series/run.toml            # confirm your right to the pages; the agent command; how many agents
 $EDITOR runs/my-series/series.md           # this series' own rules: names, honorifics, tone
 python rig/run.py run runs/my-series       # safe to stop and start again
-python rig/run.py status runs/my-series
+python rig/run.py status runs/my-series    # or open runs/my-series/status.html, which the runner keeps up to date
 python skills/manga-localize/tools/review.py serve runs/my-series
 ```
 
