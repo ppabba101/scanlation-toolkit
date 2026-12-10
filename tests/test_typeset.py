@@ -525,8 +525,10 @@ def test_a_style_the_typesetter_cannot_find_is_an_error_not_a_default_face(tmp_p
     assert r.returncode == 0, r.stdout + r.stderr
     got = json.load(open(page / "out.png.letter.json"))
     assert [x["font"] for x in got["regions"]] == ["ComicNeue-BoldItalic.ttf", "ComicNeue-Regular.ttf"]
-    assert got["style_sheets"] == [{"path": os.path.join("..", "styles.json"), "sha256": digest}]      # which sheet, and which version of it
-    assert "style sheet: " + os.path.join("..", "styles.json") in r.stdout
+    # which sheet, and which version of it: a file name, which of the two places, and a digest; never a path
+    assert got["style_sheets"] == [{"file": "styles.json", "where": "one folder up", "sha256": digest}]
+    assert f"style sheet: styles.json (one folder up, sha256 {digest[:12]})" in r.stdout
+    assert str(tmp_path) not in json.dumps(got["style_sheets"]) and ".." not in json.dumps(got["style_sheets"])
     # the same page folder somewhere its sheet is not
     copy = tmp_path / "elsewhere" / "p001"
     shutil.copytree(page, copy, ignore=shutil.ignore_patterns("out.png*"))
@@ -542,7 +544,7 @@ def test_a_style_the_typesetter_cannot_find_is_an_error_not_a_default_face(tmp_p
     assert r.returncode == 0, r.stderr
     shutil.copy(tmp_path / "ch1" / "styles.json", copy / "styles.json")       # the sheet beside the job is found as well
     r = mt(copy, "letter", "page.png", "--job", "job.json", "--out", "out.png")
-    assert r.returncode == 0 and json.load(open(copy / "out.png.letter.json"))["style_sheets"] == [{"path": "styles.json", "sha256": digest}]
+    assert r.returncode == 0 and json.load(open(copy / "out.png.letter.json"))["style_sheets"] == [{"file": "styles.json", "where": "beside the job", "sha256": digest}]
 
 
 def test_a_style_sheet_that_cannot_be_read_is_named_and_one_in_the_job_needs_no_file(tmp_path):

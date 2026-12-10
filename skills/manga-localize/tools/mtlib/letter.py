@@ -851,7 +851,9 @@ def load_sheet(job: dict, base_dir: str) -> tuple[dict, dict, dict]:
                 for k, v in (sheet.get("styles") or sheet).items():
                     if isinstance(v, dict):
                         styles.setdefault(k, v)
-                found["read"].append({"path": rel, "sha256": hashlib.sha256(data).hexdigest()})
+                found["read"].append({"path": rel, "file": os.path.basename(cand),
+                                      "where": "beside the job" if os.path.dirname(cand) == base_dir else "one folder up",
+                                      "sha256": hashlib.sha256(data).hexdigest()})
             except Exception as e:  # noqa: BLE001
                 found["unreadable"][rel] = f"{type(e).__name__}: {e}"
                 print(f"note: could not read {cand}: {e}")
@@ -1400,7 +1402,7 @@ def cmd_letter(a) -> None:
     if kerning:
         print(f"  typesetter v{typeface.TYPESETTER_VERSION}; pair kerning: " + "; ".join(f"{k} {v}" for k, v in kerning.items()))
     if sheets["read"]:
-        print("  style sheet: " + ", ".join(x["path"] for x in sheets["read"]))
+        print("  style sheet: " + ", ".join(f"{x['file']} ({x['where']}, sha256 {x['sha256'][:12]})" for x in sheets["read"]))
     said = {"lowercase key": "plain stroke inside words (from the face's lowercase key); the barred I kept for the pronoun, its contractions and acronyms",
             "plain": "the face's capital I is a plain stroke",
             "crossbar only": "the face has no plain-stroke I: every capital I is set barred"}
@@ -1426,7 +1428,9 @@ def cmd_letter(a) -> None:
                     "typesetter": {"version": typeface.TYPESETTER_VERSION, "kerning": kerning, "capital_i": capital_i},
                     # which sheet the styles came from, and its digest: a later re-letter of one region is the
                     # same page only if it reads the same sheet
-                    "style_sheets": sheets["read"],
+                    # (its file name, which of the two places it was found in, and its digest: no path, so the
+                    # report says nothing about the machine it was written on)
+                    "style_sheets": [{k: x[k] for k in ("file", "where", "sha256")} for x in sheets["read"]],
                     "regions": report}, a.out + ".letter.json")
     except Exception:  # noqa: BLE001
         pass
