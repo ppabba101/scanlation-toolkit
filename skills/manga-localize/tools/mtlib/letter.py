@@ -939,7 +939,30 @@ def cmd_letter(a) -> None:
     i_forms: dict = {}          # face file -> which capital I it offers, for the faces that set capitals with an I in them
     i_unmet: set = set()        # faces with no plain-stroke I that were given a word wanting one
     src: dict = {}              # the source page, read once when a region asks to be set like its source lettering
+    # Glosses (gloss.py): English set beside lettering left as drawn. Every gloss in the job is laid out, in job
+    # order, whether or not this run draws it, so one re-lettered alone lands where it did with the rest.
+    gloss_ground, gloss_cfg, gloss_placed = None, None, []
     for raw in job["regions"]:
+        if raw.get("mode") == "gloss" and not raw.get("skip") and str(raw.get("text") or "").strip():
+            from . import gloss
+            if gloss_ground is None:
+                gloss_ground, gloss_cfg = gloss.Ground(page), gloss.settings(job, defaults)
+            g_raw = {k: v for k, v in raw.items() if k != "like"}          # it is not set like the Japanese it sits beside
+            if gloss_cfg["font"] and "font" not in raw and "style" not in raw:
+                g_raw["font"] = gloss_cfg["font"]
+            if raw.get("style") and raw["style"] not in styles:
+                require_styles([raw], styles, sheets, base_dir)
+            g_r, _, g_fpath, _ = resolve_region(g_raw, job, defaults, styles, base_dir, (H, W), src)
+            g_r["_acronyms"] = acronyms
+            g_layer, g_at, g_row = gloss.set_gloss({**g_raw, **({"like": raw["like"]} if raw.get("like") and raw.get("beside") is None else {})},
+                                                   g_r, g_fpath, job, gloss_cfg, gloss_ground, base_dir, S, gloss_placed)
+            if only and raw["id"] not in only:
+                continue
+            faces_used.add(g_fpath)
+            # the glyphs and their outline are laid over the page and nothing else is: no erase, no ground, no box
+            letters.alpha_composite(g_layer, (max(0, g_at[0]), max(0, g_at[1])), (max(0, -g_at[0]), max(0, -g_at[1])))
+            report.append(g_row)
+            continue
         if only and raw["id"] not in only:
             continue
         if raw.get("skip") or not str(raw.get("text") or "").strip():      # nothing to set (blank text included)
@@ -1222,6 +1245,9 @@ def cmd_letter(a) -> None:
             if fw_ * fh_ < 0.45 and not sf_.get("tall_unstacked"):
                 line += (f"\n             <-- the lettering spans only {fw_:.0%} of the width and {fh_:.0%} of the height of its place: sign lettering fills its board."
                          " Add \"stretch\": true (it is widened or heightened to fill), break it into \"lines\", or give it a tighter \"within\".")
+        elif rep["status"] == "set" and rep["mode"] == "gloss":
+            from . import gloss
+            line = f"  {rep['id']:<8}" + gloss.line_for(rep)
         elif rep["status"] == "set":
             line += f"  {rep['size']}px  ink {rep['ink_bbox']}"
         elif rep.get("note"):
@@ -1261,6 +1287,14 @@ def cmd_letter(a) -> None:
             print(f"  NOTE {x['id']}: set at {x['size']}px where the source characters are {x['src_glyph']}px, in a regular face. "
                   f"A line that large loses its presence at this size: use the bold of the same family (\"shout\") or reword it shorter.")
     n_over = sum(r["status"] == "overflow" for r in report)
+    # A region whose Japanese was left as drawn carries "subtitled": true in its own row of the report (with why,
+    # where, and the ink under it). The row is the record: a list beside it would go stale when one region is
+    # re-lettered and its row replaced.
+    subtitled = [x for x in sets if x.get("subtitled")]
+    if subtitled:
+        print(f"  SUBTITLED, the Japanese left as drawn: " + ", ".join(f"{x['id']} ({x['why']})" for x in subtitled)
+              + f". A fallback, not a finish: each is listed in the letter report for the reviewer. Gloss size {gloss_cfg['size']:g}px"
+              + f" ({gloss_cfg['from']}).")
     # Which layout set this page: a report from before the typesetter read kerning itself has no such entry, and
     # its sizes and breaks are not expected to match a re-run.
     kerning = typeface.kerning_used(faces_used)

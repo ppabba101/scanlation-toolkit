@@ -253,6 +253,27 @@ game's title on a screen) are translated.
    the report does not clear one.
 9. **Every effect.** A page with effects still in Japanese is not finished. If you
    run out of budget, say which remain; do not present the page as done.
+10. **The fallback: a gloss.** Replacement is the default and stays the default. A gloss
+   leaves the Japanese exactly as drawn and sets small English beside it. It is allowed
+   in two cases only: **the image-model edit for that effect has failed twice**, or **a
+   sign is too ornate or calligraphic to recreate**. It is never the first choice, and
+   every use is listed for the reviewer. In the job:
+   `{"id": "s3", "mode": "gloss", "text": "Crash", "beside": [x0, y0, x1, y1], "why": "two failed edits"}`
+   (`"why"` is `"two failed edits"` or `"ornate sign"`; `letter` refuses a gloss without
+   one. `"beside"` is the Japanese's box or its mask.) `letter` draws the glyphs and a
+   thin outline in the ground's own tone and nothing else: no retouch, and no box, plate
+   or backing of any kind, on any ground. It proposes the nearest clear ground beside the
+   box, inside the panel and off the other regions, and prints **the share of the ground
+   under the text that is line or tone**. That figure is all it knows: it cannot tell a
+   face from a wall. Look at every gloss at 2x. If it sits on something that matters, or
+   is flagged `OVER ART`, give `"at": [cx, cy]` yourself (the other places it found are
+   printed), and `"panel": [x0, y0, x1, y1]` when it says it found no panel border. The
+   size is 0.7 of the job's dialogue size (`defaults.max_size`) unless the job gives
+   `"gloss": {"size": N}` or the region a `"size"`; that 0.7 is a starting guess, not a
+   measured convention, so judge it against the page's dialogue. Tried on drawn test
+   pages only. A glossed region counts as lettered for the page, and is recorded as
+   subtitled in `final.png.letter.json` (its row has `"subtitled": true`): say in your report which regions
+   were glossed and which of the two reasons applies.
 
 ### 4. Bursts and balloons
 Plain balloons are done in one go by `balloons` (BUBBLES.md). By hand:
@@ -529,7 +550,9 @@ perspective; with it go `"within"`, `"turn"`, `"stack"`, `"stretch"`, `"surface_
 
 `shape` is `mask`, `ellipse`, `box` or `poly`. `"lines": ["A", "B"]` forces breaks. A
 region with `"mode": "place"` (centre, size, rotate, shear, stroke, jitter) letters a
-sound effect with a font: the model-free fallback on flat ground.
+sound effect with a font: the model-free fallback on flat ground. A region with
+`"mode": "gloss"` (`beside`, `why`, and optionally `at`, `panel`, `size`) leaves the
+Japanese as drawn and sets English beside it: section 3, step 10, and only then.
 
 ## Rules that came from getting it wrong
 

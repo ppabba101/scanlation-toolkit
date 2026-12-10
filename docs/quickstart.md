@@ -77,6 +77,14 @@ line would come down to, and writes `capacity.json` beside the job. The agents u
 wordings. The count is rough (in a narrow balloon one long word decides), it has been tried on drawn test pages
 only, and it is not a limit to cut a line down to: a line that has to be longer is set smaller.
 
+Where a sound effect or a sign could not be replaced (the image-model edit failed twice, or the sign is too
+ornate to recreate), the agent may leave the Japanese as drawn and set small English beside it: a region with
+`"mode": "gloss"` in `job.json`. It is a fallback and never the first choice. Only the letters and a thin outline
+are drawn; nothing is erased and no box or plate is ever put behind them. Every use is marked
+`"subtitled": true` on its region in `final.png.letter.json`, with the reason and the share of the ground under the text that is
+line or tone, so you can find and look at each one. The tool picks the nearest clear ground from that one
+figure; it cannot see a face. Tried on drawn test pages only.
+
 ## 3. A chapter or a series, with the runner
 
 Put each chapter's pages in its own folder (file names in reading order), then:
