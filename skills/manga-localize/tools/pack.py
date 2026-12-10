@@ -3,6 +3,7 @@
 
   pack.py make SOURCE... [--format cbz] [--out FILE | --out-dir DIR] [--preset NAME | --target-mb N] [options]
   pack.py info SOURCE...            what is inside: container, pages, image kinds, dimensions, megabytes, labels
+  pack.py verify ARCHIVE --pages DIR [--preset NAME | --tolerance T]   the archive holds exactly those finished pages
   pack.py selftest                  builds synthetic pages and exercises every path below
 
 SOURCE is a folder of pages or an archive (zip/cbz, rar/cbr, 7z/cb7, tar/cbt; told apart by content, not by
@@ -43,6 +44,15 @@ a machine translated the pages and whether a person reviewed them), --language, 
                       compositeWithTrainedAlgorithmicMedia ("edited using generative AI"). A page whose bytes are
                       kept as they are (--preset original) cannot take it; a mark already in a page is kept.
 
+VERIFY  decodes the archive and the finished pages and compares them in order: the same number of pages, each the
+expected size, and the same pixels. With no option, or --preset original|lossless, every pixel must be equal. For a
+lossy archive give its --preset (and --max-height/--max-width if they were given to `make`) or --tolerance T: the
+finished page is resized as `make` resized it, both are averaged over blocks of about a hundredth of the page's
+height, and no block may differ by more than T grey levels of 255 (24 with --preset). That catches a wrong, missing
+or reordered page and a page whose wording changed after packing; a change of a few pixels, smaller than the
+codec's own noise, passes. Exits 1 naming the first page that differs.
+  e.g.  pack.py verify library/ch-012.cbz --pages out/ch-012 --preset lossless
+
 Needs Pillow. Uploads nothing.
 """
 import argparse
@@ -63,7 +73,7 @@ import zipfile
 from concurrent.futures import ProcessPoolExecutor
 from xml.sax.saxutils import escape, unescape
 
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image, ImageChops, ImageOps, ImageStat
 
 Image.MAX_IMAGE_PIXELS = 400_000_000
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".avif", ".gif", ".bmp", ".tif", ".tiff"}
@@ -78,6 +88,11 @@ PRESETS = {
 }
 LADDER = [(0, 95), (0, 90), (0, 85), (0, 80), (2400, 85), (2400, 78), (2000, 82), (2000, 75), (1800, 75), (1600, 75),
           (1600, 65), (1400, 65), (1200, 60), (1000, 55), (1000, 45), (800, 45), (800, 35)]      # (max height, quality)
+# Grey levels of 255 a block's average may differ by in `verify` for a lossy archive. Measured on eighteen pages
+# (drawn ones and four scans, at 900, 1800 and 2800 px high, in WebP, JPEG and AVIF, every lossy preset): an unchanged
+# page differed by at most 10 (a saturated colour edge on a small page; 2 to 7 on grey pages), a page with one short
+# word of small type changed by 46 or more. A starting value, not a limit proven on a library; --tolerance overrides it.
+TOLERANCE = 24
 SOURCE_TYPES = "http://cv.iptc.org/newscodes/digitalsourcetype/"
 INFO_TAGS = ("translator", "language", "tags", "summary", "count", "web", "date", "notes")
 NAME_FORM = re.compile(r"^(?P<series>.+?) v(?P<volume>\d+) c(?P<number>\d+(?:\.\d+)?)(?: - (?P<title>.+))?$")
@@ -711,6 +726,107 @@ def cmd_info(a):
     sys.exit(1 if bad else 0)
 
 
+# ------------------------------------------------------------------------------------------------ verify
+
+def compare(job):
+    """One archive page against one finished page. -> (index, None, numbers) when they match, (index, why, numbers)
+    when they do not. tol None = every pixel must be equal. Runs in a worker process."""
+    i, got_path, want_path, tol, max_h, max_w = job
+    try:
+        materialize()
+        with Image.open(got_path) as a, Image.open(want_path) as b:
+            a.load()
+            b.load()
+            got, want = plain(a), plain(b)
+        k = min(1.0, (max_h / want.height) if max_h else 1.0, (max_w / want.width) if max_w else 1.0)
+        size = (max(1, round(want.width * k)), max(1, round(want.height * k))) if k < 1.0 else want.size
+        if got.size != size:
+            return i, f"is {got.size[0]} x {got.size[1]} px in the archive; the finished page" + (" resized as asked" if k < 1.0 else "") + f" is {size[0]} x {size[1]} px", {}
+        if k < 1.0:
+            want = want.resize(size, Image.Resampling.LANCZOS)
+        if tol is None:
+            d = ImageChops.difference(got.convert("RGB"), want.convert("RGB"))
+            box = d.getbbox()
+            if box is None:
+                return i, None, {"block": 0.0, "mean": 0.0}
+            worst = ImageChops.lighter(ImageChops.lighter(*d.split()[:2]), d.split()[2])
+            n = got.size[0] * got.size[1] - worst.histogram()[0]
+            return i, f"differs in {n} pixel(s), inside the box {','.join(str(v) for v in box)} (by up to {worst.getextrema()[1]} of 255)", {}
+        grey = got.mode == "L" or spread(got) <= 2       # by its pixels: a grey page in WebP decodes as RGB
+        if grey and want.mode == "RGB" and spread(want) > 24:      # `make` stores a page grey only when it has no colour to lose
+            return i, "is grey in the archive; the finished page has colour", {}
+        mode = "L" if grey else "RGB"
+        got, want = got.convert(mode), want.convert(mode)
+        mean = max(ImageStat.Stat(ImageChops.difference(got, want)).mean)
+        blk = max(4, round(got.size[1] / 100))           # a codec keeps a block's average; a changed word moves it
+        d = ImageChops.difference(got.reduce(blk), want.reduce(blk))
+        worst = max(e[1] for e in ([d.getextrema()] if mode == "L" else d.getextrema()))
+        nums = {"block": float(worst), "mean": round(mean, 2)}
+        if worst > tol:
+            hot = d.convert("L") if mode == "L" else ImageChops.lighter(ImageChops.lighter(*d.split()[:2]), d.split()[2])
+            x0, y0, x1, y1 = hot.point(lambda v: 255 if v >= worst else 0).getbbox()
+            return i, (f"differs by {worst} grey levels of 255 averaged over a block around {round(x0 * blk / k)},{round(y0 * blk / k)} "
+                       f"(tolerance {tol:g}; mean difference over the page {mean:.1f})"), nums
+        return i, None, nums
+    except Exception as e:  # noqa: BLE001
+        return i, f"could not be compared: {type(e).__name__}: {e}", {}
+
+
+def verify(archive, pages_dir, tol, max_h, max_w, pool):
+    """-> a summary dict. Raises PackError naming the first page that differs."""
+    with tempfile.TemporaryDirectory(prefix="pack-") as tmp:
+        ta, tb = os.path.join(tmp, "a"), os.path.join(tmp, "b")
+        os.makedirs(ta)
+        os.makedirs(tb)
+        got = load(archive, ta)[0]
+        want = load(pages_dir, tb)[0]
+        n = min(len(got), len(want))
+        jobs = [(i, got[i][1], want[i][1], tol, max_h, max_w) for i in range(n)]
+        res = sorted(pool.map(compare, jobs, chunksize=1) if pool else [compare(j) for j in jobs])
+        bad = [(i, why) for i, why, _ in res if why]
+        if bad:
+            i, why = bad[0]
+            for j in range(len(want)):                   # the right page in the wrong place reads differently from a wrong page
+                if j != i and compare((j, got[i][1], want[j][1], tol, max_h, max_w))[1] is None:
+                    why = f"is finished page {j + 1} ({os.path.basename(want[j][0])}): the pages are in a different order"
+                    break
+            raise PackError(f"page {i + 1} ({os.path.basename(got[i][0])} in the archive, {os.path.basename(want[i][0])} finished) {why}"
+                            + (f"; {len(bad) - 1} more page(s) differ" if len(bad) > 1 else "")
+                            + (f"; and the archive has {len(got)} pages, the folder {len(want)}" if len(got) != len(want) else ""))
+        if len(got) != len(want):
+            extra = (want if len(want) > n else got)[n:]
+            raise PackError(f"the archive has {len(got)} page(s), the finished pages are {len(want)}: the first {n} match, "
+                            f"then {os.path.basename(extra[0][0])}" + (f" and {len(extra) - 1} more" if len(extra) > 1 else "")
+                            + (" are missing from the archive" if len(want) > n else " are in the archive only"))
+        return {"archive": archive, "pages": n, "exact": tol is None, "tolerance": tol,
+                "worst_block": max((x.get("block", 0.0) for _, _, x in res), default=0.0),
+                "worst_mean": max((x.get("mean", 0.0) for _, _, x in res), default=0.0)}
+
+
+def cmd_verify(a):
+    materialize()
+    p = PRESETS.get(a.preset or "", {})
+    lossy = a.tolerance is not None or p.get("codec") == "lossy"
+    tol = (a.tolerance if a.tolerance is not None else TOLERANCE) if lossy else None
+    pool = ProcessPoolExecutor(max_workers=a.jobs) if a.jobs > 1 else None
+    name = os.path.basename(a.archive.rstrip("/"))
+    try:
+        r = verify(a.archive, a.pages, tol, a.max_height or p.get("max_h"), a.max_width, pool)
+    except PackError as e:
+        if a.json:
+            print(json.dumps({"archive": a.archive, "ok": False, "why": str(e)}, ensure_ascii=False))
+        sys.exit(f"{name}: DOES NOT MATCH {a.pages}: {e}"
+                 + ("" if lossy or a.preset else ". (If the archive was made with a lossy preset, say so: --preset NAME or --tolerance T.)"))
+    finally:
+        if pool:
+            pool.shutdown()
+    if a.json:
+        print(json.dumps({**r, "ok": True}, ensure_ascii=False))
+    print(f"{name}: {r['pages']} pages, in order, match {a.pages}: "
+          + ("every pixel equal" if r["exact"] else f"within tolerance {tol:g} (largest block difference {r['worst_block']:g} of 255, "
+                                                    f"largest mean difference over a page {r['worst_mean']:g})"))
+
+
 # ------------------------------------------------------------------------------------------------ selftest
 
 def cmd_selftest(_a):
@@ -863,7 +979,7 @@ def cmd_selftest(_a):
         r = subprocess.run([py, here, "info", cbz, src], capture_output=True, text=True)
         expect(r.returncode == 0 and "13 pages" in r.stdout and "folder" in r.stdout, f"info: {r.stdout} {r.stderr}")
 
-        rec = os.path.join(t, "record.json")                  # what a reader app sees, the record and the mark
+        rec = os.path.join(t, "record.json")                  # what a reader app sees, the record, the mark, and verify
         json.dump({"review": {"pages": 13, "approved_by_a_person": 2}}, open(rec, "w"))
         lab = os.path.join(o, "labelled.cbz")
         r, _ = pack(src, "--out", lab, "--preset", "lossless", "--manga", "--translator", "machine translation (not reviewed by a person)",
@@ -876,6 +992,26 @@ def cmd_selftest(_a):
             expect(json.loads(z.read("provenance.json"))["review"]["pages"] == 13, "the provenance record is in the archive")
             expect(all(source_type(Image.open(io.BytesIO(z.read(n)))) == "compositeWithTrainedAlgorithmicMedia" for n in z.namelist() if n.endswith(".webp")), "every page carries the source type")
         expect(r["done"][0]["marked"] == 13, f"marked pages counted: {r['done'][0]['marked']}")
+
+        def verify(*args):
+            return subprocess.run([py, here, "verify"] + list(args), capture_output=True, text=True)
+        v = verify(lab, "--pages", src, "--preset", "lossless")
+        expect(v.returncode == 0 and "every pixel equal" in v.stdout, f"verify, lossless: {v.stdout} {v.stderr}")
+        v = verify(os.path.join(o, "medium.cbz"), "--pages", src, "--preset", "medium")
+        expect(v.returncode == 0 and "within tolerance" in v.stdout, f"verify, lossy within its tolerance: {v.stdout} {v.stderr}")
+        v = verify(os.path.join(o, "medium.cbz"), "--pages", src)
+        expect(v.returncode == 1 and "--preset" in v.stderr, f"verify is exact unless told the archive is lossy: {v.stderr}")
+        stale = os.path.join(t, "stale")
+        shutil.copytree(src, stale)
+        im = Image.open(os.path.join(stale, "p7.png"))
+        ImageDraw.Draw(im).rectangle([300, 300, 360, 330], fill=(0, 0, 0))
+        im.save(os.path.join(stale, "p7.png"))
+        for arch, extra in ((lab, ["--preset", "lossless"]), (os.path.join(o, "medium.cbz"), ["--preset", "medium"])):
+            v = verify(arch, "--pages", stale, *extra)
+            expect(v.returncode == 1 and "p7.png" in v.stderr, f"verify names the page that changed: {v.stderr}")
+        os.remove(os.path.join(stale, "p9.png"))
+        v = verify(lab, "--pages", stale, "--preset", "lossless")
+        expect(v.returncode == 1 and "13 pages" in v.stderr and "12" in v.stderr, f"verify counts the pages: {v.stderr}")
     print(f"selftest passed: {ok[0]} checks")
 
 
@@ -921,6 +1057,19 @@ def main():
     i = sub.add_parser("info", help="what is inside")
     i.add_argument("source", nargs="+")
     i.set_defaults(fn=cmd_info)
+    v = sub.add_parser("verify", help="the archive holds exactly the finished pages", formatter_class=argparse.RawDescriptionHelpFormatter,
+                       description="Decode ARCHIVE and the finished pages and compare them in order: count, size, pixels.\n"
+                                   "Exit 0 when they match, 1 naming the first page that differs.",
+                       epilog="example:  pack.py verify library/ch-012.cbz --pages out/ch-012 --preset lossless")
+    v.add_argument("archive")
+    v.add_argument("--pages", required=True, metavar="DIR", help="the finished pages the archive was made from (a folder, or another archive)")
+    v.add_argument("--preset", choices=list(PRESETS), help="the preset the archive was made with: original and lossless must match in every pixel")
+    v.add_argument("--tolerance", type=float, metavar="T", help=f"lossy archives: grey levels of 255 a block's average may differ by ({TOLERANCE} with a lossy --preset)")
+    v.add_argument("--max-height", type=int, help="as given to `make`, when it resized the pages")
+    v.add_argument("--max-width", type=int)
+    v.add_argument("--jobs", type=int, default=4)
+    v.add_argument("--json", action="store_true")
+    v.set_defaults(fn=cmd_verify)
     s = sub.add_parser("selftest")
     s.set_defaults(fn=cmd_selftest)
     a = p.parse_args()

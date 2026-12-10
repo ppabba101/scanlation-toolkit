@@ -1,4 +1,4 @@
-"""What an archive tells a reader app, the record inside it, and the source-type mark in its pages.
+"""What an archive tells a reader app, the record inside it, the source-type mark in its pages, and `pack.py verify`.
 Every page is drawn here. No model, no paid call."""
 import io
 import json
@@ -158,3 +158,105 @@ def test_a_mark_already_in_a_page_survives_being_made_smaller_and_no_other_metad
 def test_a_bad_source_type_is_refused(pages, tmp_path):
     r = run("make", pages, "--out", tmp_path / "a.cbz", "--source-type", "made by ai")
     assert r.returncode != 0 and MARK in r.stderr
+
+
+# ---- verify: the archive holds the finished pages
+
+def changed(pages, tmp_path, name="p3.png", box=(300, 420, 380, 450)):
+    """The finished pages with one small black mark added to one of them, as after a late fix."""
+    d = tmp_path / "later"
+    d.mkdir()
+    for f in sorted(os.listdir(pages)):
+        im = Image.open(pages / f)
+        if f == name:
+            ImageDraw.Draw(im).rectangle(box, fill="black")
+        im.save(d / f)
+    return d
+
+
+def test_a_lossless_archive_matches_its_pages_in_every_pixel(pages, tmp_path):
+    for preset, extra in (("lossless", []), ("lossless", ["--image", "png"]), ("original", [])):
+        out = tmp_path / f"{preset}{len(extra)}.cbz"
+        assert run("make", pages, "--out", out, "--preset", preset, *extra).returncode == 0
+        r = run("verify", out, "--pages", pages, "--preset", preset)
+        assert r.returncode == 0 and "4 pages, in order" in r.stdout and "every pixel equal" in r.stdout, r.stdout + r.stderr
+
+
+def test_the_source_type_mark_changes_no_pixel(pages, tmp_path):
+    out = tmp_path / "a.cbz"
+    assert run("make", pages, "--out", out, "--preset", "lossless", "--source-type", MARK).returncode == 0
+    assert run("verify", out, "--pages", pages, "--preset", "lossless").returncode == 0
+
+
+def test_one_changed_spot_fails_a_lossless_archive_and_the_page_and_place_are_named(pages, tmp_path):
+    out = tmp_path / "a.cbz"
+    assert run("make", pages, "--out", out, "--preset", "lossless").returncode == 0
+    r = run("verify", out, "--pages", changed(pages, tmp_path), "--preset", "lossless", "--json")
+    assert r.returncode == 1 and "page 3 (003.webp in the archive, p3.png finished)" in r.stderr and "300,420,381,451" in r.stderr
+    assert json.loads(r.stdout.splitlines()[0])["ok"] is False
+
+
+def test_a_missing_page_and_an_extra_page_are_counted(pages, tmp_path):
+    out = tmp_path / "a.cbz"
+    assert run("make", pages, "--out", out, "--preset", "lossless").returncode == 0
+    draw_page(9).save(pages / "p5.png")
+    r = run("verify", out, "--pages", pages)
+    assert r.returncode == 1 and "the archive has 4 page(s), the finished pages are 5" in r.stderr and "p5.png" in r.stderr and "missing from the archive" in r.stderr
+    os.remove(pages / "p5.png")
+    os.remove(pages / "p4.png")
+    r = run("verify", out, "--pages", pages)
+    assert r.returncode == 1 and "004.webp" in r.stderr and "in the archive only" in r.stderr
+
+
+def test_pages_in_another_order_are_told_apart_from_wrong_pages(pages, tmp_path):
+    out = tmp_path / "a.cbz"
+    assert run("make", pages, "--out", out, "--preset", "lossless").returncode == 0
+    os.rename(pages / "p2.png", pages / "x.png")
+    os.rename(pages / "p4.png", pages / "p2.png")
+    os.rename(pages / "x.png", pages / "p4.png")
+    r = run("verify", out, "--pages", pages)
+    assert r.returncode == 1 and "page 2 (002.webp" in r.stderr and "is finished page 4 (p4.png): the pages are in a different order" in r.stderr
+
+
+@pytest.mark.parametrize("preset,image", [("high", "webp"), ("medium", "jpeg"), ("small", "webp"), ("tiny", "jpeg")])
+def test_a_lossy_archive_matches_within_its_stated_tolerance_and_a_changed_spot_is_still_caught(pages, tmp_path, preset, image):
+    out = tmp_path / "a.cbz"
+    assert run("make", pages, "--out", out, "--preset", preset, "--image", image).returncode == 0
+    r = run("verify", out, "--pages", pages, "--preset", preset, "--json")
+    assert r.returncode == 0 and f"within tolerance {pack.TOLERANCE}" in r.stdout, r.stdout + r.stderr
+    assert json.loads(r.stdout.splitlines()[0])["worst_block"] <= pack.TOLERANCE / 2, "the tolerance has room to spare on a drawn page"
+    r = run("verify", out, "--pages", changed(pages, tmp_path), "--preset", preset)
+    assert r.returncode == 1 and "page 3" in r.stderr and "tolerance" in r.stderr, r.stderr
+    at = [int(v) for v in r.stderr.split("block around ")[1].split(" ")[0].split(",")]
+    assert 270 <= at[0] <= 400 and 390 <= at[1] <= 470, f"the place is given in the finished page's own pixels: {at}"
+
+
+def test_verify_is_exact_unless_told_the_archive_is_lossy(pages, tmp_path):
+    out = tmp_path / "a.cbz"
+    assert run("make", pages, "--out", out, "--preset", "high").returncode == 0
+    r = run("verify", out, "--pages", pages)
+    assert r.returncode == 1 and "--preset NAME or --tolerance T" in r.stderr
+    assert run("verify", out, "--pages", pages, "--tolerance", 20).returncode == 0
+
+
+def test_a_resized_archive_must_be_the_size_make_would_have_made(pages, tmp_path):
+    out = tmp_path / "a.cbz"
+    assert run("make", pages, "--out", out, "--preset", "high", "--max-height", 450).returncode == 0
+    r = run("verify", out, "--pages", pages, "--preset", "high")
+    assert r.returncode == 1 and "is 300 x 450 px in the archive; the finished page is 600 x 900 px" in r.stderr
+    assert run("verify", out, "--pages", pages, "--preset", "high", "--max-height", 450).returncode == 0
+
+
+@pytest.mark.parametrize("image", ["webp", "jpeg"])
+def test_a_page_stored_grey_may_have_lost_a_faint_tint_but_not_colour(pages, tmp_path, image):
+    tint = Image.open(pages / "p1.png")
+    Image.merge("RGB", [c.point(lambda v, k=k: max(0, v - k)) for c, k in zip(tint.split(), (0, 6, 20))]).save(pages / "p1.png")   # yellowed paper
+    out = tmp_path / "a.cbz"
+    assert run("make", pages, "--out", out, "--preset", "high", "--image", image).returncode == 0     # page 3 is the only one with colour
+    with zipfile.ZipFile(out) as z:
+        grey = [pack.spread(Image.open(io.BytesIO(z.read(n))).convert("RGB")) <= 2 for n in page_names(out)]
+    assert grey == [True, True, False, True]
+    assert run("verify", out, "--pages", pages, "--preset", "high").returncode == 0, "a tint `make` dropped on purpose is not a mismatch"
+    draw_page(2, colour=True).save(pages / "p2.png")                                       # the finished page gains colour
+    r = run("verify", out, "--pages", pages, "--preset", "high")
+    assert r.returncode == 1 and "page 2" in r.stderr and "is grey in the archive; the finished page has colour" in r.stderr

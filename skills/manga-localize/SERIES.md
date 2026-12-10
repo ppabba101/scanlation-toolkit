@@ -119,6 +119,7 @@ python tools/pack.py make out/c203 --out "Series v18 c203 - Title.cbz"     # byt
 python tools/pack.py make library/*.cbz --out-dir small --target-mb 10     # each at most 10 MB
 python tools/pack.py make a.cbz --format cb7 --preset lossless             # other container, lossless WebP
 python tools/pack.py info library/*.cbz
+python tools/pack.py verify library/c203.cbz --pages out/c203 --preset lossless   # the archive holds those pages
 python tools/pack.py selftest
 ```
 
@@ -134,6 +135,10 @@ python tools/pack.py selftest
   stored grey by the lossy settings; "lossless" keeps every pixel as it was.
 - An archive is checked after writing (page count, every entry read back) and only then moved into
   place; a damaged page stops it with the page's name.
+- `verify` compares an archive with the finished pages it should hold, in order: count, size and
+  pixels. Every pixel for `original` and `lossless`; for a lossy preset, block averages within 24
+  grey levels of 255 (a wrong, missing, reordered or reworded page fails; a change of a few pixels
+  passes). It exits 1 naming the first page that differs. The runner runs it on every archive.
 - What a reader app is told: `--translator` (readers show it beside each chapter; say there that a
   machine translated the pages and whether a person reviewed them), `--language`, `--tags`,
   `--summary`, `--count`, `--web`, `--date`, `--notes`. A tag with no value is left out.
