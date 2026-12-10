@@ -60,8 +60,10 @@ No code from `manga-image-translator` (GPL-3.0) or any other copyleft project is
 comparison against that project's source found no shared non-trivial lines.
 
 No manga pages, crops or translations of licensed works are included. The pages under `examples/`
-are either drawn by a script (`examples/demo_pages.py`) or public-domain scans (two pages of a 1926 book). Every image
-there is listed with its source and rights statement in `examples/SOURCES.md`; the release gate refuses one that is not.
+are drawn by a script (`examples/demo_pages.py`), public-domain scans (two pages of a 1926 book), or two pages of
+*Give My Regards to Black Jack* by SHUHO SATO, which are NOT under this repository's licence: they are used under
+the publisher's own free-use terms (`examples/give-my-regards-to-black-jack/CREDIT.md`). Every image there is listed
+with its source and rights statement in `examples/SOURCES.md`; the release gate refuses one that is not.
 
 Licences above were read from the linked pages on 2026-12-09. The weights are downloaded by the tools on first use and
 are not part of this repository; whoever runs the tools accepts those licences. Note the consequence of the last row:

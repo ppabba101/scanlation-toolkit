@@ -37,7 +37,9 @@ re-sets that balloon and shows before and after. `y` accepts, `n` rejects, `a` a
 
 You need a page you have the right to work on, an agent CLI, and, for sound effects, a model endpoint. Two
 public-domain pages from a 1926 Japanese children's comic are in `examples/sho-chan-1926/` (balloons and captions
-in katakana, colour, no sound effects: a fair first test of dialogue mode, not of effects).
+in katakana, colour, no sound effects: a fair first test of dialogue mode, not of effects). Two pages of modern
+manga with shouts and hand-drawn sound effects over art are in `examples/give-my-regards-to-black-jack/`
+(*Give My Regards to Black Jack*, SHUHO SATO; read `CREDIT.md` there before reusing them).
 
 ```bash
 mkdir -p work/p001 && python -c "from PIL import Image; Image.open('examples/sho-chan-1926/022.jpg').save('work/p001/source.png')"
