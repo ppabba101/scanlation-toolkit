@@ -37,7 +37,7 @@
   or two ways of writing one on a page, `!?` for `?!`, stray spaces, THE THE, an unpaired quotation mark or
   bracket, a forced line of punctuation alone, a forced break inside a glossary name, leaked markup) and in
   the set lettering (two blocks on each other, lettering on or past its balloon's outline, type set under 90%
-  of its width, lines that run together). It also asks questions: a figure in the Japanese with none in the
+  of its width, lines that run together, two regions whose interior masks run into each other). It also asks questions: a figure in the Japanese with none in the
   English, a line far longer or shorter for its Japanese than the page's others, dialogue sizes that differ
   by more than half again, lettering on a ground almost its own colour, and, where the optional word list is
   installed (`pip install -e ".[spell]"`), a word in no word list. The runner's brief asks every agent to run

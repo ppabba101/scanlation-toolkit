@@ -389,7 +389,11 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    in no word list. Read each beside its Japanese; if it is right, leave it. Sound
    effects and drawn text are read for leaked markup only. `--dash double` or `--dash
    em` states the series' one way of writing a dash; spelling runs only where the
-   optional word list is installed (the tool says when it was skipped).
+   optional word list is installed (the tool says when it was skipped). It also reads
+   the interior masks, so run it once before the first `letter`: `interiors-overlap`
+   names two regions whose interiors share more than a tenth of the smaller one, which
+   is one joined balloon masked twice. Each block is centred in its own interior, so
+   the two would be set towards the join; split the masks where the lobes meet.
 
    With `--page` it also measures where the typesetter's blocks ended up, from
    `final.png.letter.json`, `work/letters.png` and the interiors under `masks/`:

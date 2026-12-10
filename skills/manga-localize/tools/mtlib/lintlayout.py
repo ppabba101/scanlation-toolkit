@@ -35,6 +35,7 @@ SPREAD = 1.5              # largest dialogue size on a page over the smallest, i
 # limit sits under the tones on purpose: over screentone the number says little, over a ground as dark as the type
 # it says the line cannot be read.
 LOW_CONTRAST = 60
+SHARED = 0.10             # the part of the smaller of two interiors that may lie in the other. A guess
 TOUCH = 2.0               # px at a page 1170 px high: lettering this near the edge of the interior reads as touching the outline
 LOUD_ROLES = {"shout", "heavy", "scream", "heavy-round", "heavy-condensed", "round-heavy", "sign", "serif", "serif-bold",
               "hand", "hand-bold", "hand-thin", "hand-messy"} | EFFECT_ROLES
@@ -219,10 +220,37 @@ def interior_of(b: dict, base_dir: str, shape, masks_dir: str | None) -> np.ndar
         if os.path.exists(p):
             with Image.open(p) as im:
                 m = np.array(im.convert("L")) > 127
-            if m.shape != tuple(shape):
+            if shape is not None and m.shape != tuple(shape):
                 m = cv2.resize(m.astype(np.uint8), (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST) > 0
             return m if m.any() else None
     return None
+
+
+def shared_interiors(job: dict, base_dir: str, ids, masks_dir: str | None = None) -> list[dict]:
+    """Two regions whose interiors overlap, read from the masks alone, so it can be asked before any lettering.
+    The typesetter centres each block in its own interior. Two lobes of one joined balloon, masked so that each
+    runs into the other, put both blocks towards the join. `ids`: the regions to compare (typeset prose)."""
+    held = []
+    for r in job.get("regions") or []:
+        if isinstance(r, dict) and r.get("id") in ids:
+            m = interior_of({"id": r["id"], "raw": r}, base_dir, None, masks_dir)
+            if m is not None:
+                ys, xs = np.nonzero(m)
+                held.append((r, m, (xs.min(), ys.min(), xs.max(), ys.max()), len(xs)))
+    out = []
+    for i, (ra, ma, ba, na) in enumerate(held):
+        for rb, mb, bb, nb in held[i + 1:]:
+            if ma.shape != mb.shape or ba[0] > bb[2] or bb[0] > ba[2] or ba[1] > bb[3] or bb[1] > ba[3]:
+                continue
+            both = ma & mb
+            px, share = int(both.sum()), float(both.sum()) / min(na, nb)
+            if share > SHARED:
+                box = _box(both, 1.0)
+                out.append({"code": "interiors-overlap", "level": "error", "region": ra["id"], "text": "",
+                            "reason": f"its interior and {rb['id']}'s share {px} px at {box}, {share:.0%} of the smaller (the limit is {SHARED:.0%}): one joined "
+                                      f"balloon masked twice? Split the two masks where the lobes meet, so each block is centred in its own lobe",
+                            "box": box, "measure": {"other": rb["id"], "px": px, "share": round(share, 3)}})
+    return out
 
 
 def layout_findings(report: dict, job: dict, base_dir: str, page_rgb: np.ndarray, ink: np.ndarray | None, inventory=None,
