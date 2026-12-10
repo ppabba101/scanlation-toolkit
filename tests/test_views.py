@@ -172,6 +172,9 @@ def test_a_sheet_of_several_pages_is_one_picture_inside_the_budget(tmp_path):
     r = mt(tmp_path, "sheet", "page.png", "page.png", "page.png", "--out", "s.png")
     assert r.returncode == 0 and within_default(tmp_path / "s.png") and "REDUCED" in r.stdout, r.stdout + r.stderr
     assert number_height(tmp_path / "s.png") >= 7
+    r = mt(tmp_path, "sheet", "page.png", "page.png", "--scale", "0.8", "--out", "s.png")
+    side = budget.parse(budget.DEFAULT, "t").square_at_full_size()
+    assert f"up to about {side}x{side} page px at 1x" in r.stdout, "the box it names is sized for the scale it names"
 
 
 # ------------------------------------------------------------------------------------------------ previews

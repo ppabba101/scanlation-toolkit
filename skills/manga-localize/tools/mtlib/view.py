@@ -234,7 +234,8 @@ def cmd_sheet(a) -> None:
     for p in panels[1:]:
         row = np.concatenate([row, gap, p], axis=1)
     print(f"{a.out}: {len(ims)} panels, box {x0},{y0},{x1},{y1} at {budget.scale_text(f.scale)}")
-    side = int(f.budget.square_at_full_size() / max(1.0, f.want)) if not f.budget.unlimited else 0
+    at = max(1.0, f.want)                 # the hint names a crop at the scale asked for, and never at less than 1x
+    side = int(f.budget.square_at_full_size() / at) if not f.budget.unlimited else 0
     save_view(row, a.out, f, more=f"All {len(ims)} panels share one picture. To see more, give a smaller --box "
                                    f"(each panel then shows more of it), or compare fewer pages; for one area up close, "
-                                   f"`mt crop` each page with the same --box (up to about {side}x{side} page px at {budget.scale_text(f.want)}).")
+                                   f"`mt crop` each page with the same --box (up to about {side}x{side} page px at {budget.scale_text(at)}).")
