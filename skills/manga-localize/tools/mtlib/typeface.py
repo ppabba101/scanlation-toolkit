@@ -21,6 +21,8 @@ job that has not changed:
   2  this module: the face's pair kerning, exact advances, identical with or without Raqm
   3  the plain-stroke I inside words, in a face that carries one on its lowercase key (see capital_i)
   4  type is narrowed to 90% of its width at most (it was 85%, 75%, then 65%); past that a region does not fit
+  5  a word is hyphenated only where both parts can be said; the lobes of a joined balloon share one size
+     and keep a wider margin at the cut between them (joined.py)
 """
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ import re
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-TYPESETTER_VERSION = 4
+TYPESETTER_VERSION = 5
 
 _FONT_CACHE: dict = {}
 _FACES: dict = {}
