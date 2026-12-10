@@ -11,7 +11,7 @@ All coordinates are source-page pixels. Boxes are x0,y0,x1,y1. Point lists are
   check     diff, check, stylecheck, sfxstyle, secondread and readback (a vision model)
   setup     doctor (what is installed and reachable; no paid call)
 
-Pictures written for looking at (grid, crop, sheet, every --preview) are fitted to a view budget, MT_VIEW_MAX or
+Pictures written for looking at (grid, crop, sheet, tiles, probe, every --preview) are fitted to a view budget, MT_VIEW_MAX or
 --view-max, default 1568,1.15mp (longest edge in px, megapixels), and each prints its size and scale: mtlib/budget.py.
 
 Needs: Python 3.11+, pillow, numpy, opencv-python-headless, fonttools. `restore` needs torch or a restore

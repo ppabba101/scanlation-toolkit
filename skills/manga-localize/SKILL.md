@@ -420,8 +420,8 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    the first letter at the left end or the top. `not confirmed` is weaker: the reader
    misreads small letters, so spell that effect back yourself from a 2x crop.
 6. **The first pass is never the finished page.** Before reporting, look at the whole
-   page beside the source (`sheet`: it prints the scale it could give, and two whole
-   pages in one picture are always reduced, so this look is for layout), then each
+   page beside the source (`sheet`: it prints the scale it could give; two whole
+   scans in one picture are usually well under 1×, so this look is for layout), then each
    panel row at 2× (`sheet --box`), and write down what a
    reader would see: leftover Japanese, ghosts of erased text, mush, tiny text, text
    touching an effect, see-through letters, repeats that do not match, misspellings.
