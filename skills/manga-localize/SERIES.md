@@ -102,6 +102,11 @@ Who may write what:
 - **`voice` is yours alone.** The runner drops it from every proposal: lines nobody has
   reviewed, handed round as examples, pass their mistakes on.
 
+One check reads the sheet, with no model: at `review.py index`, a finished line whose
+inventory entry names a character as its `subject`, and whose English has a gendered
+pronoun the sheet rules out for that character, becomes a question for the reviewer
+(`docs/review.md`). It only asks.
+
 The cast sheet has been exercised only with made-up entries in the test suite. Whether
 agents follow it, and whether it stops a voice drifting, has not been tried on a real
 chapter.

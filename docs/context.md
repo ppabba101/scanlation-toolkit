@@ -117,4 +117,10 @@ has them, instead of a guess:
 pointing at that line (see [review.md](review.md)). You settle exactly the lines the agent could not, and nothing
 is changed on the question alone. An inventory without the fields raises no question.
 
-This does not check the lines where the agent was confidently wrong. Nothing here does.
+One more question joins the two files. Where a line's `subject` names a character whose cast-sheet entry has a
+`pronoun`, and the English uses a pronoun the sheet rules out for them ("he" for a character whose pronoun is
+`withheld`, "he" for a character the sheet has as "she"), the line is put to you as well. A line with no
+`subject` is never tested: the check does not guess whom a pronoun refers to.
+
+Beyond that, this does not find the lines where the agent was confidently wrong about who is meant. Nothing
+here does.

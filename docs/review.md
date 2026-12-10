@@ -39,6 +39,12 @@
   if not, save a wording note on the line with the English you want (a free fix) and dismiss the question.
   Confirming it instead sends the line to an agent. It is asked once, and not again after you have worded the line
   yourself. Pages whose inventories lack the fields raise nothing. Tried on drawn test pages only.
+- **A pronoun that goes against the cast sheet is a question too.** Where a line's `subject` names a character
+  whose glossary entry has a `pronoun`, two things are asked about: any "he", "she", "him", "her", "his" in the
+  line when the sheet says `withheld` (or `they`), and the other sex's "he" or "she" when the line has none of
+  the character's own. Only the line's own stated subject is tested, so a pronoun is never matched to a person
+  by guesswork, and a line without a `subject` is never asked about. It is a question, with no wording proposed:
+  the "her" may be someone else's. Tried on drawn test pages only.
 - **No note is ever stuck.** A fix you reject goes to an agent with your words. A note that failed, came back
   with an agent's question, or sits in a staged job you will not run can be reopened (with your answer) or
   dropped. A page cannot be approved while a note on it is unsettled.

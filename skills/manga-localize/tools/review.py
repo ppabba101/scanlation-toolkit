@@ -308,7 +308,7 @@ class Review:
                     flag(pid, rid, r, "consistency", f'the same Japanese reads "{norm(first[2].get("en"))}" elsewhere (first on {first[0]} {first[1]})',
                          cased(first[2].get("en"), norm(r.get("en"))))
         worded = {(n["page"], n.get("region")) for n in self.notes().values() if n["status"] == "accepted" and n.get("replace")}
-        for pid, rid, say in who.questions(regs_of):                # the agent wrote `unclear` for the speaker, the hearer or the subject
+        for pid, rid, say in who.questions(regs_of, gl.get("characters")):   # an `unclear` speaker, hearer or subject; a pronoun against the cast sheet
             if (pid, rid) not in worded:                            # (a line a person has since worded is settled)
                 flag(pid, rid, regs_of[pid][rid], "who", say, kind="wording")
         return out

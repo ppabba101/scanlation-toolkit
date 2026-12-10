@@ -68,3 +68,64 @@ def test_a_drawn_line_is_asked_about_as_wording_too(tmp_path):
 def test_what_counts_as_unclear():
     assert who.unclear("unclear") == "" and who.unclear(" UNCLEAR (Mio, or her mother) ") == "Mio, or her mother"
     assert who.unclear("Mio") is None and who.unclear("not unclear") is None and who.unclear(None) is None and who.unclear(["unclear"]) is None
+
+
+# ---- a pronoun that goes against the cast sheet, for the line's own stated subject
+
+SHEET = {"characters": [{"ja": "水先人", "en": "the pilot", "pronoun": "withheld", "locked": True},
+                        {"ja": "ミオ", "en": "Mio", "variants": ["Mi"], "pronoun": "she"},
+                        {"ja": "ドイ", "en": "Doi"}]}
+
+
+def ask(tmp_path, lines):
+    """Index one drawn page per (English of b2, its who-fields); the questions raised, as (page, region, words)."""
+    dirs = []
+    for i, (text, fields) in enumerate(lines, 1):
+        d = str(tmp_path / "ch1" / f"p{i:03d}")
+        make_page(d, text2=text)
+        inv = json.load(open(os.path.join(d, "inventory.json")))
+        inv["regions"][0].update(subject="The  Pilot")              # b1 reads HELLO THERE: "he" inside a word is not a pronoun
+        inv["regions"][1].update(fields)
+        json.dump(inv, open(os.path.join(d, "inventory.json"), "w"), ensure_ascii=False)
+        dirs.append(d)
+    rv = review.Review(str(tmp_path / "run"))
+    review.dump(SHEET, rv.glossary_path())
+    rv.index(dirs)
+    return rv, sorted((n["page"], n["region"], n["say"]) for n in rv.notes().values() if n["by"] == "check:who")
+
+
+def test_a_gendered_pronoun_for_a_character_whose_pronoun_is_withheld_is_a_question(tmp_path):
+    rv, asked = ask(tmp_path, [("HE'S LATE AGAIN", {"subject": "the pilot"}),            # asked
+                               ("THE PILOT IS LATE AGAIN", {"subject": "the pilot"}),    # no pronoun: fine
+                               ("HE IS LATE AGAIN", {"subject": "Doi"}),                 # Doi has no pronoun on the sheet
+                               ("HE IS LATE AGAIN", {"speaker": "the pilot"}),           # the pilot speaks of someone else
+                               ("TELL HER I'M LATE", {"subject": "水先人", "to": "Mio"})])  # asked: named by the source text
+    assert [(p, r) for p, r, _ in asked] == [("ch1/p001", "b2"), ("ch1/p005", "b2")]
+    assert asked[0][2] == 'the cast sheet withholds the pronoun of the pilot, and this line, whose subject the inventory gives as the pilot, has "he"'
+    assert 'has "her"' in asked[1][2]
+    n = next(n for n in rv.notes().values() if n["page"] == "ch1/p001" and n["by"] == "check:who")
+    assert n["status"] == "proposed" and n["kind"] == "wording" and "replace" not in n, "a question: the line is not reworded by a check"
+
+
+def test_the_other_sexes_pronoun_for_a_character_is_a_question_unless_the_line_has_both(tmp_path):
+    _, asked = ask(tmp_path, [("HE IS LATE AGAIN", {"subject": "mi"}),                   # asked: Mio is "she" (a variant names her)
+                              ("SHE IS LATE AGAIN", {"subject": "Mio"}),                 # right
+                              ("SHE SAID HE WAS LATE", {"subject": "Mio"}),              # two people in the line: left alone
+                              ("HIS BOAT IS LATE AGAIN", {"subject": "Mio"}),            # "his" may be anyone's: only he/she is tested
+                              ("HE IS LATE AGAIN", {"subject": "unclear: Mio or Doi"})])  # not a name: the unclear question only
+    assert [(p, r) for p, r, s in asked if "cast sheet" in s] == [("ch1/p001", "b2")]
+    assert asked[0][2] == ('the cast sheet has Mio as "she", and this line, whose subject the inventory gives as Mio, says "he" '
+                           "(the sheet entry is not locked: it may be the sheet that is wrong)")
+    assert [(p, r) for p, r, s in asked if "could not tell" in s] == [("ch1/p005", "b2")]
+
+
+def test_without_a_cast_sheet_or_without_subjects_no_pronoun_is_asked_about(tmp_path):
+    rv = review.Review(str(tmp_path / "run"))
+    d = page(tmp_path, "p001", b2={"subject": "the pilot"})
+    assert rv.index([d]) == (1, 0), "no glossary: nothing to go against"
+    review.dump(SHEET, rv.glossary_path())
+    d2 = str(tmp_path / "ch1" / "p002")
+    make_page(d2, text2="HE IS LATE AGAIN")
+    rv.index([d2])                                                  # (the two pages word one line differently: that check still asks)
+    assert [n["by"] for n in rv.notes().values()] == ["check:consistency"], \
+        "a sheet, but the inventory names no subject: a pronoun is never matched to a person by guesswork"
