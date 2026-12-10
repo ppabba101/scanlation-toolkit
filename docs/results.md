@@ -8,14 +8,24 @@ benchmark against other tools. Pages belong to their owners and are not reproduc
 One series, cleaned 2x scans (pages about 2,000 by 3,000 px), dialogue **and** sound effects, four pages per
 agent job, up to 20 agents at a time on one 18 GB laptop with art restoration sent to a GPU.
 
-| Agent | Pages | Median minutes per 4-page job | Agent tokens at list price |
-|---|---|---|---|
-| GPT-6.2 Sol, high effort, through the Codex CLI on a subscription | 1,889 | 32 | about $0.90 a page |
-| Claude Opus 5.5 | 174 | 48 | about $3.90 a page |
-| GPT-6.2 Sol, high effort, through pi on a metered key | 20 | 30 | about $0.75 a page counted from logs; about $1 a page billed, failed jobs included |
+| Agent | Jobs | Pages | Median minutes per job | Median, four-page jobs only | Agent tokens at list price |
+|---|---|---|---|---|---|
+| Codex CLI on a subscription (two models, see below) | 520 | 1,889 | 32 | 35 (425 jobs) | about $0.90 a page |
+| Claude Code, Claude Opus 5.5 | 48 | 174 | 47 | 50 (39 jobs) | about $3.90 a page |
+| pi on a metered key, GPT-6.2 Sol, high effort | 6 | 20 | 29 | 32 (4 jobs) | about $0.75 a page counted from logs; about $1 a page billed, failed jobs included |
+| Claude Code, Claude Fable 5.2 | 1 | 4 | 55 | 55 | about $4.60 a page |
+| Antigravity CLI, Gemini Neon, medium effort | 1 | 4 | 28 | 28 | not priced |
 
-- 2,094 pages finished in 577 jobs; one job failed (stopped at the time limit).
-- Image-model calls are not in those figures. They ran on a subscription through a gateway and were not priced.
+- The Codex jobs were not all one model. The runner named GPT-6.1 Sol until partway through the run and GPT-6.2
+  Sol at high effort after that: about 1,003 pages on the first (median 42 minutes a job on the first day) and
+  886 on the second (median 26 minutes, about $0.89 a page). The queue does not record a model per job; the split
+  is taken from dated copies of the runner.
+- Minutes are wall-clock per job with up to 20 jobs running at once. A job is one to four pages; most are four.
+
+- 2,094 pages finished in 577 jobs. One job failed: it was stopped at the time limit with three of its four pages
+  filed (those three are in the total and in no row above).
+- Dollar figures are what the agents' tokens would cost at list price; the subscription jobs were not billed that.
+  Image-model and reader calls are not in those figures. They ran on a subscription through a gateway and were not priced.
 - At 20 agents the run used about 8.8 points of a weekly subscription allowance an hour.
 - On the same machine, restoring art locally with many agents at once ran it out of memory; that is why
   restoration has remote backends.
@@ -73,7 +83,7 @@ by sampling and are the reason the review loop exists.
 |---|---|---|
 | A sound effect's English letters laid along the Japanese reading path, so it reads scrambled (STOMP as OTS / OMP) | 1 of 48 effects checked after it was found | `mt readback`: 1 true flag, 0 false on those 48 |
 | Lettering squeezed or stretched to fit a narrow balloon | seen on sampled pages | a brief rule; nothing automatic |
-| The same sign or sound effect worded or set differently by agents working apart | 14 lines, 4 treatments and 3 effects over 2,094 pages | the series glossary, `rig/audit.py`, a review rule |
+| The same sign or sound effect worded or set differently by agents working apart | 14 lines, 4 treatments and 3 effects over the 46 pages whose job files were still on disk when the audit ran | the series glossary, `rig/audit.py`, a review rule |
 | Source lettering left behind, or art smeared where it was removed | seen; rate unknown | `mt check` flags a leftover, but on large pages it flagged 498 pages and the largest six looked at were all correctly restored art. It is a pointer, not a verdict |
 | Small hand-written asides redrawn badly by the image model | consistent | typeset them in the `hand` face instead |
 | A second restore over a first, to tidy leftovers, turning art into grey ghosts | consistent when done | the one-restore rule; `restore` warns |
