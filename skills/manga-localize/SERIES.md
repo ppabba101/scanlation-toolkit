@@ -77,7 +77,8 @@ settles each with a rule.
    every chapter, chosen by the seed alone, to be read in full whatever the checks found;
    `sample RUN` then counts, by chapter and by agent lane, how many sampled pages a person
    passed and how many had a confirmed defect. It estimates how many pages are bad; it
-   does not find them (`docs/review.md`).
+   does not find them (`docs/review.md`). `[pack] require = "sampled"` keeps a chapter out
+   of the library until its sampled pages are approved (`docs/library.md`).
 
 ## Parallelism: what actually limits it
 

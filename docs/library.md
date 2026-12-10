@@ -74,6 +74,27 @@ packs the chapter again when it stops being true (a page approved, an approval l
 runner's next pass; once the run has ended, `python rig/library.py pack RUN` does it. Komga splits this field at
 commas, so keep commas out of it.
 
+## Holding a chapter back until a person has checked it
+
+By default a chapter is packed the moment its pages are done, read by nobody, and its label says so. `require`
+changes when it reaches the library:
+
+| `[pack] require` | A chapter is packed when |
+|---|---|
+| `"none"` (default) | all its groups are done |
+| `"sampled"` | a review sample has been drawn and a person has approved every sampled page of the chapter (or every page) |
+| `"approved"` | a person has approved every page |
+
+A held chapter is named once in the run log with what it is waiting for and the command to run;
+`library.py status RUN` shows the same at any time. The runner only looks while it is running: after reviewing,
+`python rig/library.py pack RUN` packs what has become ready. `--force` does not pass the gate. An archive
+already in the library is never taken away: if its chapter is held after a change, the older archive stays.
+
+`"sampled"` means the sampled pages were read and approved, each after its confirmed problems were fixed. It does
+not weigh how many of them had a problem: three defects in four sampled pages still packs once those four are
+fixed, though the pages nobody read are probably no better. That count is in `review.py sample RUN`, in the
+archive's `Notes` and in its record, and the judgement is yours ([review.md](review.md#a-sample-to-read-in-full)).
+
 ## The record inside each archive
 
 `provenance.json`, beside `ComicInfo.xml`, is a small record of how the pages were made. It holds only what the
@@ -82,7 +103,8 @@ run's own files say, and no path or account name:
 - the tool and its version, the mode, whether the brief was the toolkit's or your own;
 - which kinds of model took part: the agent (by the name in `run.toml`), the image model and the vision model
   with their call counts from the tools' own log, and the inpainting network that was available for restoring art;
-- review at the time of packing: pages, pages a person approved, and the review sample if one was drawn;
+- review at the time of packing: pages, pages a person approved, the review sample if one was drawn (how many
+  sampled pages passed and how many had a confirmed defect), and what `require` was;
 - `rights`: that you confirmed your right to the pages, and your own sentence from `[pack] rights` if you wrote one;
 - every page's file name, hash, and whether it was approved.
 
@@ -133,3 +155,4 @@ packs, and an archive that does not match never gets the archive's name.
 | `count` | `0` | `0` leaves the tag out |
 | `date` | `"finished"` | |
 | `rights` | `""` | one sentence of your own on your right to these pages, for the record |
+| `require` | `"none"` | `"sampled"` or `"approved"`: hold a chapter back until a person has checked it |

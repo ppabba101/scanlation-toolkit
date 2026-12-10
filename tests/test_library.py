@@ -269,3 +269,95 @@ def test_folder_names_keep_the_title_and_drop_only_what_a_file_system_refuses():
     assert library.folder_name("My: Series?") == "My Series"
     assert library.folder_name("  よつばと！ vol. 1.  ") == "よつばと！ vol. 1"
     assert library.folder_name("a/b\\c") == "a b c" and library.folder_name("...") == "series"
+
+
+# ---- [pack] require: a chapter reaches the library only once a person has checked it
+
+def sampled_ids(root, ch):
+    from mtlib import sampling
+    return sorted(i for i, p in sampling.state(str(root))["pages"].items() if p["sampled"] and p["chapter"] == ch)
+
+
+def test_by_default_a_finished_chapter_is_packed_whether_or_not_anyone_looked(tmp_path):
+    root = packing_run(tmp_path, chapters=(("ch1", 1),))
+    assert 'require = "none"' in (root / "run.toml").read_text(), "a new run.toml shows the setting and its default"
+    rig.Run(str(root)).run()
+    assert lib(root) == ["ch1.cbz"]
+    assert json.loads(member(root / "library" / "ch1.cbz", "provenance.json"))["review"]["required_before_packing"] == "none"
+
+
+def test_require_sampled_holds_a_chapter_until_its_sampled_pages_are_approved(tmp_path):
+    root = packing_run(tmp_path, chapters=(("ch1", 6), ("ch2", 3)), require='"sampled"')
+    rig.Run(str(root)).run()
+    assert not os.path.exists(root / "library") or lib(root) == []
+    log = (root / "run.log").read_text()
+    assert "ch1 is finished and not packed" in log and "no sample has been drawn" in log and "sample" in log and "--rate 10 --seed 7" in log
+    assert log.count("ch1 is finished and not packed") == 1, "said once, not on every pass"
+
+    tool = [sys.executable, os.path.join(ROOT, "skills", "manga-localize", "tools", "review.py")]
+    assert subprocess.run(tool + ["sample", str(root), "--rate", "3", "--seed", "7"], capture_output=True, text=True).returncode == 0
+    one, two = sampled_ids(root, "ch1")
+    r = cli("pack", root)
+    assert r.returncode == 0, "held is not a failure"
+    assert '0 chapter(s) packed; 2 held back by [pack] require = "sampled" (ch1 ch2)' in r.stdout
+    assert f"2 of its 2 sampled page(s) are not approved yet ({one} {two})" in r.stdout and "serve" in r.stdout
+    s = cli("status", root).stdout
+    assert "ch1: held (" in s and "[0 of 6 pages approved; sample 0 of 2 approved]" in s
+
+    rv = review.Review(str(root))
+    rv.approve(one)
+    assert "0 chapter(s) packed" in cli("pack", root).stdout, "one of two is not the sample"
+    rv.approve(two)
+    r = cli("pack", root)
+    assert "1 chapter(s) packed; 1 held back" in r.stdout and lib(root) == ["ch1.cbz"], r.stdout
+    ci = member(root / "library" / "ch1.cbz", "ComicInfo.xml").decode()
+    assert "<Translator>machine translation (a sample of 1 page in 3 checked by a person)</Translator>" in ci
+    assert "of the 2 sampled, 2 passed and 0 had a confirmed defect" in ci
+    rec = json.loads(member(root / "library" / "ch1.cbz", "provenance.json"))["review"]
+    assert rec["required_before_packing"] == "sampled" and rec["sample"] == {"rate": 3, "seed": "7", "pages": 2, "passed": 2, "had_a_confirmed_defect": 0, "not_checked": 0}
+    assert [p["in_sample"] for p in json.loads(member(root / "library" / "ch1.cbz", "provenance.json"))["pages"]].count(True) == 2
+
+
+def test_require_approved_holds_a_chapter_until_every_page_is_approved_and_force_does_not_pass_it(tmp_path):
+    root = packing_run(tmp_path, chapters=(("ch1", 2),), require='"approved"')
+    rig.Run(str(root)).run()
+    assert "2 of its 2 pages are not approved by a person yet" in (root / "run.log").read_text()
+    rv = review.Review(str(root))
+    rv.approve("ch1/001")
+    r = cli("pack", root, "--force")
+    assert r.returncode == 0 and "0 chapter(s) packed; 1 held back" in r.stdout and "1 of its 2 pages are not approved" in r.stdout
+    assert not os.path.exists(root / "library") or lib(root) == []
+    rv.approve("ch1/002")
+    assert "1 chapter(s) packed" in cli("pack", root).stdout and lib(root) == ["ch1.cbz"]
+    assert "(every page approved by a person)</Translator>" in member(root / "library" / "ch1.cbz", "ComicInfo.xml").decode()
+
+
+def test_every_page_approved_also_satisfies_require_sampled_without_a_sample(tmp_path):
+    root = packing_run(tmp_path, chapters=(("ch1", 2),), require='"sampled"')
+    rig.Run(str(root)).run()
+    rv = review.Review(str(root))
+    rv.approve("ch1/001")
+    rv.approve("ch1/002")
+    assert "1 chapter(s) packed" in cli("pack", root).stdout
+
+
+def test_an_archive_already_in_the_library_stays_when_its_chapter_is_held_after_a_change(tmp_path):
+    root = packing_run(tmp_path, chapters=(("ch1", 2),), require='"approved"')
+    rig.Run(str(root)).run()
+    rv = review.Review(str(root))
+    rv.approve("ch1/001")
+    rv.approve("ch1/002")
+    assert "1 chapter(s) packed" in cli("pack", root).stdout
+    before = (root / "library" / "ch1.cbz").read_bytes()
+    rv.approve("ch1/002", undo=True)
+    r = cli("pack", root)
+    assert "0 chapter(s) packed; 1 held back" in r.stdout and "the archive in the library is from before that" in r.stdout
+    assert (root / "library" / "ch1.cbz").read_bytes() == before, "nothing of the reader's is taken away"
+
+
+def test_a_require_value_that_is_not_one_of_the_three_packs_nothing_and_names_them(tmp_path):
+    root = packing_run(tmp_path, chapters=(("ch1", 1),), require='"reviewed"')
+    rig.Run(str(root)).run()
+    assert not os.path.exists(root / "library") and 'it must be "none", "sampled" or "approved"' in (root / "run.log").read_text()
+    r = cli("status", root)
+    assert r.returncode == 1 and "[pack] require is 'reviewed'" in r.stderr

@@ -18,6 +18,8 @@ What the runner does with `[pack]` in run.toml once every group of a chapter is 
     archive, and the IPTC "edited with generative AI" source type into each re-encoded page;
   - checks the new archive against the finished pages (`pack.py verify`) before it takes the archive's name.
 A chapter is packed again when its pages change, and when what its label says about review stops being true.
+`require = "sampled"` or `"approved"` holds a chapter back until a person has checked its review sample, or approved
+every page; `status` says what each held chapter is waiting for.
 """
 from __future__ import annotations
 
@@ -35,6 +37,7 @@ REPO = os.path.dirname(HERE)
 ARCHIVES = (".cbz", ".zip", ".cbt", ".tar", ".cb7", ".7z", ".cbr", ".rar")
 IMAGES = (".png", ".jpg", ".jpeg", ".webp")
 SOURCE_TYPE = "compositeWithTrainedAlgorithmicMedia"      # IPTC: "edited using generative AI"
+REQUIRE = ("none", "sampled", "approved")
 REVIEWED = {"approved": "every page approved by a person", "sampled": "a sample of 1 page in {rate} checked by a person",
             "some": "some pages approved by a person", "none": "not reviewed by a person"}
 
@@ -139,6 +142,25 @@ def reviewed(sample, row):
     return "some" if row["approved"] else "none"
 
 
+def held(run, sample, row):
+    """Why [pack] require keeps this chapter out of the library for now, naming what to do; None when it may be packed."""
+    need = run.cfg["pack"]["require"]
+    tool = f"python {os.path.join(os.path.dirname(pack_tool(run)), 'review.py')}"
+    if need == "none" or (row["pages"] and row["approved"] == row["pages"]):
+        return None
+    if not row["pages"]:
+        return f'[pack] require = "{need}" and the review has no page list for it: `{tool} index {run.root}`'
+    if need == "approved":
+        return (f'[pack] require = "approved": {row["pages"] - row["approved"]} of its {row["pages"]} pages are not approved by a person yet '
+                f"(`{tool} serve {run.root}`)")
+    if not sample:
+        return f'[pack] require = "sampled" and no sample has been drawn: `{tool} sample {run.root} --rate 10 --seed 7`'
+    if row["open"]:
+        return (f'[pack] require = "sampled": {len(row["open"])} of its {row["sampled"]} sampled page(s) are not approved yet '
+                f"({' '.join(row['open'][:6])}{' ...' if len(row['open']) > 6 else ''}); read them in the viewer (`{tool} serve {run.root}`)")
+    return None
+
+
 def paid_calls(run, groups):
     """What the tools' own log says the chapter's agents called: image-model edits and reader (vision) calls."""
     out = {"image": {"calls": 0, "models": set()}, "reader": {"calls": 0, "models": set()}, "unsorted": 0}
@@ -180,7 +202,7 @@ def provenance(run, ch, groups, sample, row, pages, when):
                        "lettering": "typeset by a program from the agent's job file; sound effects, where replaced, composited from image-model output"},
            "models": models,
            "digital_source_type": "http://cv.iptc.org/newscodes/digitalsourcetype/" + SOURCE_TYPE,
-           "review": {"pages": row["pages"], "approved_by_a_person": row["approved"], "as_of": when,
+           "review": {"pages": row["pages"], "approved_by_a_person": row["approved"], "as_of": when, "required_before_packing": cfg["pack"]["require"],
                       "sample": {"rate": sample["rate"], "seed": sample["seed"], "pages": row["sampled"], "passed": row["passed"],
                                  "had_a_confirmed_defect": row["defect"], "not_checked": row["unchecked"]} if sample else None},
            "rights": {"confirmed_by_the_operator": bool(cfg["pages"]["rights_confirmed"]), "statement": str(cfg["pack"]["rights"]).strip() or None},
@@ -219,10 +241,12 @@ def make_cover(run, folder, info):
 
 def plan(run, q):
     """Every chapter of the queue and what packing would do with it now.
-    -> [{"chapter", "state": "packed" | "ready" | "running" | ..., "why", "archive", "stamp", "key", "sample", "row", "pages"}]"""
+    -> [{"chapter", "state": "unfinished" | "packed" | "ready" | "held", "why", "archive", "stamp", "key", "sample", "row", "pages"}]"""
     packed = load(os.path.join(run.root, "packed.json"), {}) or {}
     info = load(os.path.join(run.root, "library.json"), {}) or {}
     folder, _ = layout(run)
+    if run.cfg["pack"]["require"] not in REQUIRE:
+        raise Problem(f'[pack] require is {run.cfg["pack"]["require"]!r}: it must be "none", "sampled" or "approved"')
     st = sampling(run).state(run.root)
     listed = load(os.path.join(run.root, "review", "pages.json"), []) or []
     blank = {"approved": False, "sampled": False}
@@ -245,6 +269,10 @@ def plan(run, q):
             c.update(state="ready", why="its pages changed since it was packed")
         else:
             c.update(state="ready", why=f'its archive says "{was.get("label")}", which is no longer so')
+        wait = held(run, st["sample"], row) if c["state"] == "ready" else None
+        if wait:                                                    # an archive already in the library is left as it is
+            c.update(state="held", why=wait + ("; the archive in the library is from before " + ("its pages changed" if packed.get(ch) != c["stamp"] else "that")
+                                               if ch in packed else ""))
         out.append(c)
     return out
 
@@ -315,7 +343,10 @@ def pack_ready(run, q, force=False):
     done = []
     for c in chapters:
         ch = c["chapter"]
-        if c["state"] == "unfinished" or (c["state"] == "packed" and not force) or (ch, c["stamp"], c["key"]) in run._pack_failed:
+        once(("held", ch), f"{ch} is finished and not packed: {c['why']}" if c["state"] == "held" else "")
+        if c["state"] in ("unfinished", "held") or (c["state"] == "packed" and not force) or (ch, c["stamp"], c["key"]) in run._pack_failed:
+            continue
+        if c["state"] == "packed" and held(run, c["sample"], c["row"]):       # --force does not pass the gate either
             continue
         try:
             err = pack_one(run, c, titles)
@@ -423,8 +454,11 @@ def main(argv):
         run.say = lambda *a: (say(*a), print(*a))                   # the log, and the terminal that asked
         layout(run)
         done = pack_ready(run, run.queue(), force="--force" in flags)
-        waiting = [c for c in plan(run, run.queue()) if c["state"] != "packed"]
-        print(f"{len(done)} chapter(s) packed" + (f"; {len(waiting)} not packed: " + "; ".join(f"{c['chapter']} ({c['why'] or 'packing failed, see above'})" for c in waiting[:8]) if waiting else ""))
+        after = plan(run, run.queue())
+        waiting = [c for c in after if c["state"] in ("unfinished", "ready")]
+        kept = [c["chapter"] for c in after if c["state"] == "held"]
+        print(f"{len(done)} chapter(s) packed" + (f"; {len(kept)} held back by [pack] require = \"{run.cfg['pack']['require']}\" ({' '.join(kept[:8])}{' ...' if len(kept) > 8 else ''}): see above" if kept else "")
+              + (f"; {len(waiting)} not packed: " + "; ".join(f"{c['chapter']} ({c['why'] or 'packing failed, see above'})" for c in waiting[:8]) if waiting else ""))
         if any(c["state"] == "ready" for c in waiting):
             sys.exit(1)
     except Problem as e:

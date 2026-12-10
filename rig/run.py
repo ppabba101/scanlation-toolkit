@@ -50,7 +50,7 @@ DEFAULTS = {
     "stop": {"command": "", "every_seconds": 300},
     "pack": {"preset": "", "format": "cbz", "series": "", "layout": "series", "cover": "", "translator": "machine translation",
              "language": "en", "tags": ["machine translated"], "summary": "", "web": "", "count": 0, "date": "finished", "notes": "",
-             "rights": ""},
+             "rights": "", "require": "none"},
     "notify": {"command": ""},
     "schedule": {"stop_at": 95.0, "margin": 1.25, "min_hours_left": 0.75, "end_before_reset_minutes": 45},
 }
@@ -118,6 +118,8 @@ translator = "machine translation"   # shown by reader apps beside every chapter
 tags = ["machine translated"]        # reader apps can filter on these
 rights = ""                # one sentence of your own on your right to these pages; kept in each archive's record of
                            # how it was made. More settings (language, summary, count, cover...): docs/library.md
+require = "none"           # "sampled": pack a chapter only once a person has approved every page of its review sample
+                           # (`review.py sample`); "approved": only once every page is approved; "none": when it is done
 
 [notify]
 command = ""               # optional: run when the run ends or pauses itself, with the message in $RIG_MESSAGE

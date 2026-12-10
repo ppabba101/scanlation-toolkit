@@ -118,6 +118,9 @@ What this can and cannot tell you:
   Drawing again until the numbers look better defeats the purpose.
 - This was tried on made-up page lists and drawn pages only, not on a real run.
 
+With `[pack] require = "sampled"` in `run.toml` the runner keeps a chapter out of the library until every sampled
+page of it is approved; `"approved"` waits for every page. See [library.md](library.md).
+
 ## From a terminal (and for an agent taking dictation)
 
 ```bash
