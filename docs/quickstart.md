@@ -95,6 +95,9 @@ What the runner does and does not do:
 - It will not start until `rights_confirmed = true` in `run.toml`. Agents run your command unattended with
   whatever permissions you gave their CLI: run it in a folder, user account or container you are content for an
   agent to have.
+- With `[pack] preset` set it packs each finished chapter into a reader archive, labelled as machine translation
+  with how far a person's review has gone, and checks the archive against the finished pages:
+  [library.md](library.md).
 - It keeps each page's cleaned plate and raw image replies until you approve the page (`review.py prune` drops
   them), so most corrections cost nothing. Budget roughly 5 MB a page for that; the figure is an estimate.
 
