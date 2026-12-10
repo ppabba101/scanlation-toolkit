@@ -226,6 +226,23 @@ def test_the_brief_names_every_folder_and_a_page_of_another_size(tmp_path):
     assert "has confirmed that they have the right" in text
 
 
+def test_the_brief_says_how_large_a_view_is_and_when_to_lint_and_how_to_take_the_last_look(tmp_path):
+    root = make_run(tmp_path, chapters=(("ch1", 1),))
+    r = rig.Run(str(root))
+    r.stage(r.queue()[0])
+    text = open(root / "groups" / "ch1-01" / "brief.txt").read()        # staged: the head, a format string, still formats
+    head = text.split("----- BRIEF -----")[0]
+    lines = [line for line in head.splitlines() if line.startswith("- ")]
+    view = next(line for line in lines if line.startswith("- HOW LARGE A VIEW IS."))
+    assert "view budget" in view and "REDUCED" in view and "off the rulers" in view
+    before, after = (next(i for i, line in enumerate(lines) if line.startswith(mark)) for mark in ("- LINT THE JOB BEFORE THE FIRST `letter`.", "- LINT EACH PAGE BEFORE YOU LEAVE IT."))
+    assert "`./mt lint job.json` (no `--page`" in lines[before] and "interiors-overlap" in lines[before] and before < after
+    last = next(line for line in lines if line.startswith("- THE LAST LOOK"))
+    assert "./mt tiles source.png final.png --regions inventory.json --regions job.json --out views/tiles.png" in last and "3-4x" in last
+    here = os.path.dirname(os.path.abspath(rig.__file__))
+    assert "MT_VIEW_MAX" in open(os.path.join(here, "agent-commands.md")).read() and "mt tiles" in open(os.path.join(here, "agent-commands.md")).read()
+
+
 PAID_AGENT = AGENT + "echo '{}' >> image-calls.jsonl; echo '{}' >> image-calls.jsonl\n"
 
 

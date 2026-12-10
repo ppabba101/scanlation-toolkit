@@ -34,6 +34,16 @@ What each needs to know:
   because pi compacts only between runs. It resumes the session in both cases. With several agents on one key
   expect token-per-minute limits; two agents was the practical ceiling on the account it was measured on.
 
+What the agent sees. A large picture reaches a vision model reduced, and nothing tells the model so. The page
+tools therefore fit every picture they write for looking at to a view budget (`MT_VIEW_MAX`, default
+`1568,1.15mp`) and print the scale of each one; the brief tells the agent to read coordinates off the rulers,
+not to judge detail from a view marked `REDUCED`, and to make its last look at a page with `mt tiles` (every
+region on numbered sheets) before cropping closer. The default is a stated low choice, not a measurement of any
+agent above: [docs/views.md](../docs/views.md) says when to raise or lower it. Set `MT_VIEW_MAX` in the
+environment the runner is started from, or at the front of the command; it reaches `./mt` as long as the agent
+passes its environment on to the commands it runs, which has not been checked here for each agent. With several
+kinds of agent on one run, set it for the one with the smallest input.
+
 Each agent's own provider sees the pages it looks at. Rate limits, not the runner, usually set how many agents
 you can run; memory does too if art restoration runs on the same machine ([docs/compute.md](../docs/compute.md)).
 
