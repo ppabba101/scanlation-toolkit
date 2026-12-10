@@ -69,8 +69,10 @@ shrunk to 1400 px high, the glossary, and the note the agent before it left, and
   one file yourself and the skim carries on from there.
 - The first chapter gets no note unless you write `context/<first chapter>.md` yourself.
 - It uses the `[agent]` command unless `[context] skim_command` names another (a cheaper model is a reasonable
-  thing to try here). An agent wrapper that decides it is finished by looking for page folders, such as
-  `rig/agents/pi-agent.sh`, is the wrong command for a skim: give it a plain one.
+  thing to try here). A wrapper of your own that decides it is finished by looking for page folders is the
+  wrong command for a skim, whose folder has none: it would resume a skim that is done. `rig/agents/pi-agent.sh`
+  takes a folder with no page folders for a skim and a written `carry-in.md` for its end; that was tried with a
+  stand-in `pi` only.
 - The skim agent's own tokens cost what your agent costs. The runner does not count them: `max_paid_calls`
   counts image-model and reader calls only, and a skim makes none.
 

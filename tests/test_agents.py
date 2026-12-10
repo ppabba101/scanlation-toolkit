@@ -48,3 +48,34 @@ def test_pi_wrapper_resumes_a_job_cut_off_by_a_full_context_window(tmp_path):
     assert len(calls) == 2 and "--continue" in calls[1] and "--model some-model" in calls[0]
     assert (g / "p001" / "final.png").exists() and "context window full: resume 1" in r.stderr
     assert "message_update" not in (g / "agent.jsonl").read_text()
+
+
+SKIM_PI = r'''#!/bin/sh
+# stand-in for pi in a skim folder: it writes the carry-in, and its last reply is cut short every time it is run
+echo "what has happened so far" > carry-in.md
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}'
+echo "$@" >> calls.txt
+'''
+
+
+def test_pi_wrapper_does_not_resume_a_skim_that_has_left_its_carry_in(tmp_path):
+    """A skim folder has no page folders, so "every page has its final.png" was never true there and a skim whose
+    last reply was cut short was resumed four times over, although its work was done."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "pi").write_text(SKIM_PI)
+    os.chmod(tmp_path / "bin" / "pi", 0o755)
+    d = tmp_path / "skim" / "ch1"
+    (d / "pages").mkdir(parents=True)
+    (d / "brief.txt").write_text("skim the chapter")
+    env = dict(os.environ, PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", PI_MODEL="some-model", RIG_PYTHON=sys.executable)
+    r = subprocess.run(["sh", os.path.join(AGENTS, "pi-agent.sh")], cwd=d, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert len((d / "calls.txt").read_text().splitlines()) == 1 and "resume" not in r.stderr, r.stderr
+    # one that was cut short before it wrote anything is still resumed, as a page job is
+    os.remove(d / "carry-in.md")
+    os.remove(d / "calls.txt")
+    (tmp_path / "bin" / "pi").write_text(SKIM_PI.replace('echo "what has happened so far" > carry-in.md',
+                                                         'case " $* " in *" --continue "*) echo "what has happened so far" > carry-in.md;; esac'))
+    r = subprocess.run(["sh", os.path.join(AGENTS, "pi-agent.sh")], cwd=d, env=env, capture_output=True, text=True, timeout=60)
+    calls = (d / "calls.txt").read_text().splitlines()
+    assert len(calls) == 2 and "--continue" in calls[1] and "context window full: resume 1" in r.stderr, r.stderr

@@ -9,7 +9,8 @@
 #   retrying. So when the agent ends on a rate limit or another passing failure, this waits and resumes the same
 #   session, up to 15 times.
 # - pi compacts only after a run ends, so a long page job can fill the context window and end half done. The
-#   session is compacted by then; this resumes it, at most 4 times, unless every page already has its final.png.
+#   session is compacted by then; this resumes it, at most 4 times, unless every page already has its final.png
+#   (or, for a chapter skim, the carry-in is written).
 # - pi's JSON stream repeats the whole partial message on every token (tens of MB a minute at high effort); those
 #   events are dropped. Every finished message, with its usage, stays in agent.jsonl.
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -20,7 +21,15 @@ trap 'rm -rf .pi-sessions' EXIT INT TERM   # the whole transcript again, page im
 printf '%s' '{"retry": {"enabled": true, "maxRetries": 6, "baseDelayMs": 4000, "provider": {"maxRetries": 0, "maxRetryDelayMs": 120000}}}' > .pi/settings.json
 quiet() { grep --line-buffered -v '^{"type": *"message_update"'; }
 { $PI -p "$(cat brief.txt)" </dev/null; echo "pi exit $?" >&2; } | quiet > agent.jsonl
-unfinished() { for d in p[0-9]*/; do [ -f "$d/final.png" ] || return 0; done; return 1; }
+# Is there work left? In a group folder: a page folder with no final.png. A skim folder (rig/context.py) has no page
+# folders, and the pattern then stands for itself: there the work is done once carry-in.md has something in it.
+unfinished() {
+  for d in p[0-9]*/; do
+    [ -d "$d" ] || { [ -s carry-in.md ] && return 1; return 0; }
+    [ -f "$d/final.png" ] || return 0
+  done
+  return 1
+}
 lines() { wc -l < agent.jsonl | tr -d ' '; }
 # A resume that adds nothing to the log (pi itself failed to start) must not be read as the same failure again.
 resume() { n0=$(lines); { $PI --continue -p "$1" </dev/null; echo "pi exit $?" >&2; } | quiet >> agent.jsonl; [ "$(lines)" -gt "$n0" ]; }
