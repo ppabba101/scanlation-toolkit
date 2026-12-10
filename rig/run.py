@@ -492,6 +492,18 @@ class Run:
             # a field that states either outright is believed first.
             if r.get("status") != "set":
                 continue
+            if r.get("subtitled"):
+                # A gloss (`"mode": "gloss"`): the lettering was left as drawn and the English set beside it. That is
+                # the agent's stated choice, never a failure; it is a question for the reviewer, louder where the gloss
+                # lies on the Japanese, leaves its panel, or sits on art (over the 2% of line or tone that `letter`
+                # itself calls OVER ART).
+                said = f"left as drawn with an English gloss beside it: {r.get('why') or 'no reason given'}"
+                ink = num(r.get("ink_under"))
+                worse = ((["it lies on the Japanese it glosses"] if r.get("over_japanese") is True else [])
+                         + (["it crosses out of its panel"] if r.get("out_of_panel") is True else [])
+                         + ([f"{ink:.0%} of the ground under it is line or tone (OVER ART)"] if ink is not None and ink > 0.02 else []))
+                flags.append({"kind": "placement" if worse else "japanese-left", "by": "letter", "region": r.get("id"), "gloss": True,
+                              "say": ("LOOK AT THIS GLOSS: " + ", ".join(worse) + "; " + said) if worse else said})
             size, glyph, wh = num(r.get("size")), num(r.get("src_glyph")), r.get("shape_wh")
             sw, sh = (num(wh[0]) or 0, num(wh[1]) or 0) if isinstance(wh, (list, tuple)) and len(wh) == 2 else (0, 0)
             small = r.get("undersized")

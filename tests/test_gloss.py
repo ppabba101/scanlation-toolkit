@@ -204,3 +204,31 @@ def test_a_gloss_is_refused_without_its_reason_or_its_place(tmp_path):
     # no room within reach: the error names what to change
     r, _ = letter(tmp_path, regions(s3={"text": "A very long line of words that no panel this narrow could hold beside it"}))
     assert r.returncode != 0 and "no place for a gloss" in r.stderr and '"reach"' in r.stderr and '"at"' in r.stderr
+
+
+def test_the_runner_puts_every_gloss_to_the_reviewer_and_a_doubtful_one_louder(tmp_path):
+    """`final.png.letter.json` marked a gloss "subtitled", with its reason and what it lies on, but the runner's
+    page flags did not mention it, so a page with English beside untouched Japanese reached review unremarked."""
+    sys.path.insert(0, os.path.join(HERE, "..", "rig"))
+    import run as rig
+    pages = tmp_path / "pages" / "ch1"
+    pages.mkdir(parents=True)
+    Image.new("RGB", (60, 90), "white").save(pages / "001.png")
+    rig.init(str(tmp_path / "run"), str(tmp_path / "pages"))
+    runner = rig.Run(str(tmp_path / "run"))
+    d = tmp_path / "page"
+    d.mkdir()
+    # s2 placed by the agent on the sign it glosses; s3 on dot tone, the only ground its panel has
+    r, rows = letter(d, regions(s2={"at": [155, 515]}))
+    assert r.returncode == 0 and rows["s2"]["over_japanese"] and not rows["s3"]["clear"], r.stdout + r.stderr
+    os.rename(d / "out.png.letter.json", d / "final.png.letter.json")
+    flags = {f["region"]: f for f in runner.page_flags(str(d))}
+    assert sorted(flags) == ["s1", "s2", "s3"] and all(f["gloss"] and f["by"] == "letter" for f in flags.values()), flags
+    assert flags["s1"]["say"] == "left as drawn with an English gloss beside it: two failed edits" and flags["s1"]["kind"] == "japanese-left"
+    assert flags["s2"]["say"].startswith("LOOK AT THIS GLOSS: it lies on the Japanese it glosses") and flags["s2"]["say"].endswith(": ornate sign")
+    assert "OVER ART" in flags["s3"]["say"] and flags["s3"]["say"].startswith("LOOK AT THIS GLOSS") and flags["s3"]["kind"] == "placement"
+    # stated in the report: a gloss that leaves its panel
+    doc = json.load(open(d / "final.png.letter.json"))
+    next(x for x in doc["regions"] if x["id"] == "s1")["out_of_panel"] = True
+    json.dump(doc, open(d / "final.png.letter.json", "w"))
+    assert "it crosses out of its panel" in {f["region"]: f for f in runner.page_flags(str(d))}["s1"]["say"]

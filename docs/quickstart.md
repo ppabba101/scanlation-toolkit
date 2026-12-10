@@ -82,7 +82,9 @@ ornate to recreate), the agent may leave the Japanese as drawn and set small Eng
 `"mode": "gloss"` in `job.json`. It is a fallback and never the first choice. Only the letters and a thin outline
 are drawn; nothing is erased and no box or plate is ever put behind them. Every use is marked
 `"subtitled": true` on its region in `final.png.letter.json`, with the reason and the share of the ground under the text that is
-line or tone, so you can find and look at each one. The tool picks the nearest clear ground from that one
+line or tone, so you can find and look at each one. The chapter runner puts each one to the reviewer as a question
+("left as drawn with an English gloss beside it"), never as a failure, and louder where the gloss lies on the Japanese,
+leaves its panel or sits on art. The tool picks the nearest clear ground from that one
 figure; it cannot see a face. Tried on drawn test pages only.
 
 ## 3. A chapter or a series, with the runner
