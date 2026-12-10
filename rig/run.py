@@ -515,7 +515,9 @@ class Run:
 
     def merge_glossary(self, gd, gid):
         """Agents' proposals join the series glossary. An entry that exists (whoever wrote it) is never replaced, a
-        rendering the reviewer has ruled out is never taken, and an agent cannot mark its own entry as the reviewer's."""
+        rendering the reviewer has ruled out is never taken, and an agent cannot mark its own entry as the reviewer's.
+        A character's entry that is not locked may gain the cast-sheet fields it lacks (cast.py)."""
+        import cast
         gp = self.path(self.cfg["series"]["glossary"])
         prop = load(os.path.join(gd, "proposals.json"), None)
         if not isinstance(prop, dict):
@@ -532,9 +534,13 @@ class Run:
                 have = {key(x) for x in rows if isinstance(x, dict)}
                 ruled_out = {str(w).lower() for x in rows if isinstance(x, dict) and x.get("locked") for w in x.get("was") or []}
                 for x in prop.get(k) if isinstance(prop.get(k), list) else []:
-                    if not isinstance(x, dict) or key(x) in have or str(x.get("en") or "").lower() in ruled_out:
+                    if not isinstance(x, dict) or str(x.get("en") or "").lower() in ruled_out:
                         continue
-                    rows.append({**{f: v for f, v in x.items() if f not in ("locked", "by", "was")}, "from": gid})
+                    if key(x) in have:
+                        if k == "characters":
+                            new += cast.fill(next(r for r in rows if isinstance(r, dict) and key(r) == key(x)), x, gid, self.say)
+                        continue
+                    rows.append({**{f: v for f, v in x.items() if f not in ("locked", "by", "was") + cast.REVIEWER}, "from": gid})
                     have.add(key(x))
                     new += 1
             if new:

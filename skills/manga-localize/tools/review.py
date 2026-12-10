@@ -74,6 +74,7 @@ KINDS = {
 OPEN = ("open", "proposed", "applied", "staged", "needs-info", "failed", "stale")   # still wants someone's attention
 FLAG_KINDS = {"effect-order": "effect"}                           # what a check calls a finding -> the reviewer's kinds
 SECTIONS = ("characters", "terms", "signs", "effects")
+CAST = ("pronoun", "first_person", "speech", "address", "voice", "cast_from")   # a character's typed fields (SERIES.md)
 
 
 def norm(s):
@@ -807,6 +808,8 @@ class Review:
         entry = {"ja": ja or "", "en": norm(en), "was": was, "locked": True, "by": "reviewer"}
         rows = [x for x in gl.setdefault(section, []) if not (isinstance(x, dict) and ((ja_key and re.sub(r"\s+", "", x.get("ja") or "") == ja_key)
                                                                                        or norm(x.get("en")).lower() in [w.lower() for w in was]))]
+        for x in gl[section]:                                       # a renamed character is the same person: the cast sheet stays
+            entry.update({f: x[f] for f in CAST if x not in rows and isinstance(x, dict) and x.get(f) and f not in entry})
         gl[section] = rows + [entry]
         dump(gl, gp)
         lock.close()

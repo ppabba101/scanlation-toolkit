@@ -85,3 +85,18 @@ skim_height = 1400   # the skim agent gets the pages shrunk to this height in pi
 
 Whether 1400 px is enough to follow a chapter's dialogue on your scans is untested. If the skim's notes say it
 could not read the pages, raise it.
+
+## The cast sheet
+
+A character's entry in `glossary.json` may carry typed fields beside the name: `pronoun` (or `withheld` when the
+story hides it), `first_person`, `speech`, `address` and `voice`. They are described, with one invented character
+drawn up in full, in `skills/manga-localize/SERIES.md` under "The cast sheet". In short:
+
+- You may write any of them, and `"locked": true` on the entry makes it final, as it does for a rendering.
+- An agent's proposal may fill in `pronoun`, `first_person`, `speech` or `address` where an entry lacks them and
+  is not locked. It can never change a field that is there. A proposal that disagrees with the pronoun on the
+  sheet is not taken, and `run.log` says so.
+- `voice` (two or three English lines that sound like the character) is taken only from you, never from an agent.
+- Renaming a character with `review.py rule` locks the entry and keeps its cast fields.
+
+A glossary without these fields is read and merged exactly as before.

@@ -58,9 +58,58 @@ They live in the run folder (`rig/run.py init` creates the first and third, empt
   2024 model, 214 pages) found that a short running summary helped and that longer
   context did not; that is a reason to keep this small, not proof that it works here.
 
+### The cast sheet
+
+A `characters` entry may carry typed fields beside its name. They are where the things
+agents working apart get wrong about a person are decided once: the pronoun, what one
+character calls another, a voice that drifts. All are optional, and one line each: long
+notes make a model invent.
+
+| Field | What it holds |
+|---|---|
+| `pronoun` | the English pronoun for them: `he`, `she`, `they`. Or `withheld` when the story hides it: their lines and every line about them are then written with no gendered pronoun and no gendered word, until a person changes the field |
+| `first_person` | the Japanese self-reference (俺, 僕, あたし, わし, their own name) and how it is voiced in English |
+| `speech` | habits to keep: register, a tic, sentence endings, a laugh, how a dialect is treated |
+| `address` | what this character calls other people, honorifics included: `{"<their English name>": "<what>"}`, or one line |
+| `voice` | two or three English lines a person approved as sounding like them. Agents match the voice; they do not reuse the lines |
+
+An invented character, drawn up in full:
+
+```json
+{"ja": "ミオ", "en": "Mio", "note": "deckhand, 15; the lead",
+ "pronoun": "she",
+ "first_person": "あたし: casual; plain \"I\", always with contractions",
+ "speech": "short sentences that trail off when she is flustered; never swears; \"aye\" to the captain only",
+ "address": {"Doi": "Captain (never his name)", "Ren": "Ren, no honorific", "Sota": "big brother (お兄ちゃん), never his name"},
+ "voice": ["AYE, CAPTAIN. I'LL HAVE IT DONE BY THE BELL.", "I DIDN'T TAKE IT. I JUST... MOVED IT."],
+ "locked": true}
+```
+
+and one the story is hiding: `{"ja": "水先人", "en": "the pilot", "pronoun": "withheld",
+"note": "face never shown; say \"the pilot\" again where English wants a pronoun"}`.
+
+Who may write what:
+
+- **You** write and correct any field, and `"locked": true` on the entry makes it final,
+  exactly as it does for a rendering. `review.py rule` locks an entry when you rename a
+  character, and keeps the cast fields the old entry had.
+- **An agent's proposal** (a page agent's, the skim's) may supply `pronoun`,
+  `first_person`, `speech` and `address` for a new character, or for an existing entry
+  that lacks them and is not locked; `cast_from` on the entry records which group
+  supplied which field. A field that is there is never changed. A proposal with a
+  different pronoun from the one on the sheet is not taken and is written to `run.log`,
+  because two readers disagreeing about who someone is deserves a look.
+- **`voice` is yours alone.** The runner drops it from every proposal: lines nobody has
+  reviewed, handed round as examples, pass their mistakes on.
+
+The cast sheet has been exercised only with made-up entries in the test suite. Whether
+agents follow it, and whether it stops a voice drifting, has not been tried on a real
+chapter.
+
 **One writer.** Page agents never edit these files. They write `proposals.json` beside
 their copy of the glossary, in the same shape (a new name, term, sign or effect); the
-runner adds each proposal whose `ja` is new and never replaces an entry. Twenty agents
+runner adds each proposal whose `ja` is new and never replaces an entry (the one thing
+it adds to an existing entry is a cast-sheet field that entry lacks, above). Twenty agents
 writing one glossary at once is how a name comes out three ways. Two agents can still
 meet the same new sign in the same minute and choose differently: `rig/audit.py RUN_DIR`
 lists source strings that were worded or set differently across the run, and a reviewer

@@ -65,11 +65,18 @@ folder.
    on the next chapter will take your note as given, so one confident wrong name does
    more harm than ten admissions of doubt.
 
-2. `proposals.json`, only if you met a name or term the glossary lacks:
+2. `proposals.json`, only if you met a name or term the glossary lacks, or learned
+   something about a character that its entry does not say:
    `{"characters": [], "terms": []}` with entries `{"ja": "<as written on the page>",
    "en": "<the one English rendering>", "note": "<who or what it is, and the page it
-   first appears on>"}`. Do not edit `glossary.json`: the runner merges your proposals,
-   and never replaces an entry that exists.
+   first appears on>"}`. A `characters` entry may also carry, one line each and only
+   where this chapter showed it: `"pronoun"` (he, she, they; `withheld` when the story
+   is hiding it, which is never a guess), `"first_person"` (how they say "I" in
+   Japanese, and how that should sound in English), `"speech"` (habits a translator must
+   keep) and `"address"` (what they call other people, honorifics included). You may
+   send these for a character the glossary already has when its entry lacks them. Do
+   not edit `glossary.json`: the runner merges your proposals, never replaces an entry
+   that exists, and never changes a field that is already filled in.
 
 Budget: about one look per page and a handful of tool calls beyond that. A chapter that
 needs more is worth a line in your report, not a longer note.

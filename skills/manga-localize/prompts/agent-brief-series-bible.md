@@ -22,7 +22,10 @@ folder. You call no model tool: `grid` and `crop` are local.
    English rendering>", "note": "..."}`:
    - `characters`: each with ONE English name; in `note`, the reading it comes from, who
      they are, how they speak (register, dialect, tics; a quirk stays a quirk in
-     English), and how others address them
+     English), and how others address them. For the main cast also fill the cast-sheet
+     fields (`SERIES.md`, "The cast sheet"): `pronoun` (`withheld` when the story hides
+     it), `first_person`, `speech`, `address`, one line each. Leave `voice` out: those
+     are lines the reviewer approves
    - `terms`: places, techniques, organisations, running jokes, each with ONE rendering
    - `signs`: signboards, plaques and banners that recur, with how each is set
    - `effects`: each sound that recurs, with ONE English word; in `note`, what it is the
