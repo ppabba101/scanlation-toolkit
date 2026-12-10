@@ -100,33 +100,49 @@ def region_box(it: dict, base: str, page_shape) -> list | None:
     return None
 
 
-def _draw_boxes(view: Image.Image, path: str, page_shape, scale: float) -> int:
+def _draw_boxes(view: Image.Image, path: str, page_shape, scale: float) -> tuple[int, int]:
     """Every box of an inventory.json / regions.json / job.json drawn on the view with its id, so whoever wrote
-    the boxes can SEE them before a tool acts on them unchecked: red for what will be lettered, blue for effects
-    left as drawn, grey for anything marked leave or skip. Drawn on the scaled view, so the ids are full size."""
+    the boxes can SEE them before a tool acts on them unchecked: red for what will be lettered, blue for sound
+    effects (an inventory lists them apart, under `effects`), green for each part of an effect drawn in pieces,
+    grey for anything marked leave or skip. Drawn on the scaled view, so the ids are full size. Returns how many
+    boxes and how many parts were drawn."""
     data = json.load(open(path))
-    items = data.get("items") or data.get("regions") or [] if isinstance(data, dict) else data
+    items = [(it, False) for it in (data.get("items") or data.get("regions") or [] if isinstance(data, dict) else data)]
+    if isinstance(data, dict):                                  # sound effects are not in the `regions` list
+        items += [(it, True) for k, v in data.items() if isinstance(v, list) and ("effect" in k.lower() or "sfx" in k.lower()) for it in v]
     base = os.path.dirname(os.path.abspath(path))
     d = ImageDraw.Draw(view)
     f = _font(11)
-    drawn = 0
-    for it in items:
-        b = region_box(it, base, page_shape) if isinstance(it, dict) else None
-        if not b or len(b) != 4:
-            continue
-        kind = str(it.get("kind", "")).lower()
-        col = (40, 90, 230) if "effect" in kind or "sfx" in kind else (130, 130, 130) if kind in ("leave", "skip") or it.get("skip") else (225, 30, 30)
+
+    def draw(b, label, col, inside=False) -> None:
         x0, y0, x1, y1 = (v * scale for v in b)
         x0, x1, y0, y1 = RULER_LEFT + x0, RULER_LEFT + x1, RULER_TOP + y0, RULER_TOP + y1
         d.rectangle([x0, y0, x1, y1], outline=col, width=1)
-        label = str(it.get("id", "?"))
         l, t, r, btm = d.textbbox((0, 0), label, font=f)
         tw, th = r - l, btm - t
-        ty = y0 - th - 4 if y0 - th - 4 >= RULER_TOP else y1 + 2
+        ty = y0 + 2 if inside else y0 - th - 4 if y0 - th - 4 >= RULER_TOP else y1 + 2
         d.rectangle([x0, ty, x0 + tw + 4, ty + th + 3], fill=(255, 255, 255))
         d.text((x0 + 2 - l, ty + 1 - t), label, fill=col, font=f)
-        drawn += 1
-    return drawn
+
+    def usable(b) -> bool:
+        return isinstance(b, (list, tuple)) and len(b) == 4 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in b)
+
+    drawn = parts = 0
+    for it, effect in items:
+        if not isinstance(it, dict):
+            continue
+        kind = str(it.get("kind", "")).lower()
+        effect = effect or "effect" in kind or "sfx" in kind
+        for n, part in enumerate(it.get("parts") if isinstance(it.get("parts"), list) else [], 1):
+            if isinstance(part, dict) and usable(part.get("box")):     # its id inside it: the effect's own id sits above the same corner
+                draw(part["box"], str(part.get("id") or f"{it.get('id', '?')}.{n}"), (20, 150, 70), inside=True)
+                parts += 1
+        b = region_box(it, base, page_shape)                    # after its parts, so an edge they share shows the whole effect's
+        if usable(b):
+            col = (130, 130, 130) if kind in ("leave", "skip") or it.get("skip") else (40, 90, 230) if effect else (225, 30, 30)
+            draw(b, str(it.get("id", "?")), col)
+            drawn += 1
+    return drawn, parts
 
 
 def cmd_grid(a) -> None:
@@ -135,11 +151,12 @@ def cmd_grid(a) -> None:
     f = budget.fit(a, w, h, a.scale)
     step = a.step if a.step * f.scale >= LABEL_GAP else _nice_tick(f.scale, a.step)
     view = ruler_view(img, 0, 0, f.scale, step, True)
-    drawn = _draw_boxes(view, a.boxes, img.shape, f.scale) if getattr(a, "boxes", None) else 0
+    drawn, parts = _draw_boxes(view, a.boxes, img.shape, f.scale) if getattr(a, "boxes", None) else (0, 0)
     print(f"{a.out}: page {w}x{h}, grid every {step}px"
           + (f" (asked for {a.step}: its numbers would run together at this scale)" if step != a.step else "")
           + f", shown at {budget.scale_text(f.scale)}"
-          + (f"; {drawn} box(es) drawn (red = to be lettered, blue = effect left as drawn, grey = leave)" if getattr(a, "boxes", None) else ""))
+          + (f"; {drawn} box(es) drawn" + (f" and {parts} part(s) of effects" if parts else "")
+             + " (red = to be lettered, blue = sound effect, green = one part of an effect, grey = leave)" if getattr(a, "boxes", None) else ""))
     save_view(view, a.out, f)
 
 

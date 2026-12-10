@@ -37,7 +37,8 @@ def main() -> None:
     s = sub.add_parser("grid", help="whole page with a labelled coordinate grid")
     s.add_argument("image"); s.add_argument("--step", type=int, default=100)
     s.add_argument("--scale", type=float, default=1.0); s.add_argument("--out", required=True)
-    s.add_argument("--boxes", help="inventory.json / regions.json / job.json: draw every box on the page with its id")
+    s.add_argument("--boxes", help="inventory.json / regions.json / job.json: draw every box on the page with its id "
+                                   "(an inventory's sound effects and their parts too, in their own colours)")
     s.set_defaults(fn=view.cmd_grid)
 
     s = sub.add_parser("crop", help="zoomed crop with page-coordinate rulers; optional mask tint; --rotate to read slanted or sideways lettering level",
