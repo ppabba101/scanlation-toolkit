@@ -416,3 +416,57 @@ def test_overlapping_agent_notes_each_own_their_pixels_and_an_agents_claims_are_
     assert (after[660:690, 150:190] != before[660:690, 150:190]).any()
     lt = json.load(open(os.path.join(rv.at(rv.page("ch1/p001"), "dir"), "final.png.letter.json")))
     assert lt["no_plate"], "a later free fix here must not put the old plate back under the agent's work"
+
+
+def test_the_same_japanese_given_different_english_is_asked_about_and_settled_for_free(tmp_path):
+    dirs = [str(tmp_path / "ch1" / f"p00{i}") for i in (1, 2, 3)]
+    make_page(dirs[0])
+    make_page(dirs[1], text1="GOOD DAY")                            # a short line: these vary by context and are left alone
+    make_page(dirs[2], text2="KOUSAKU IS TARDY")
+    inv = json.load(open(os.path.join(dirs[2], "inventory.json")))
+    inv["sfx"][0]["text"] = "BAM"                                   # the same drawn sound, another word
+    json.dump(inv, open(os.path.join(dirs[2], "inventory.json"), "w"), ensure_ascii=False)
+    rv = review.Review(str(tmp_path / "run"))
+    assert rv.index(dirs)[1] == 2
+    notes = {n["region"]: n for n in rv.notes().values()}
+    assert {n["page"] for n in notes.values()} == {"ch1/p003"} and all(n["by"] == "check:consistency" and n["status"] == "proposed" for n in notes.values())
+    assert notes["b2"]["replace"] == "KOUSAKU IS LATE AGAIN" and "ch1/p001 b2" in notes["b2"]["say"]
+    assert notes["s1"]["kind"] == "effect" and "replace" not in notes["s1"], "a drawn effect costs calls: it is only asked about"
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), review.make_handler(rv))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/api/act", headers={"Content-Type": "application/json"},
+                                     data=json.dumps({"id": notes["b2"]["id"], "act": "confirm"}).encode())
+        with urllib.request.urlopen(req) as r:
+            assert json.load(r)["status"] == "applied", "confirming a finding that came with its wording re-sets the line at once"
+    finally:
+        srv.shutdown()
+    rv.accept(notes["b2"]["id"])
+    assert rv.regions(rv.page("ch1/p003"))["b2"]["en"] == "KOUSAKU IS LATE AGAIN"
+    rv.status(notes["s1"]["id"], "dismissed")
+    assert rv.index([])[1] == 0, "settled and dismissed findings are not asked again"
+
+
+def test_lines_are_checked_against_the_glossary_and_a_rules_own_sweep_is_not_asked_twice(rv):
+    review.dump({"characters": [{"ja": "耕作", "en": "Kosaku", "was": ["Kousaku"], "locked": True},
+                                {"ja": "誰か", "en": "Someone", "was": ["Hello"]}],          # not locked: its `was` rules nothing out
+                 "terms": [{"ja": "こんにちは", "en": "Good day", "variants": ["Hello"]}]}, rv.glossary_path())
+    assert rv.index([])[1] == 4
+    notes = list(rv.notes().values())
+    assert all(n["by"] == "check:glossary" and n["status"] == "proposed" and "Kousaku" in n["say"] for n in notes)
+    assert sorted((n["page"], n["region"], n["kind"], n.get("replace")) for n in notes) == [
+        ("ch1/p001", "b2", "term", "KOSAKU IS LATE AGAIN"), ("ch1/p001", "s1", "effect", None),
+        ("ch1/p002", "b2", "term", "KOSAKU IS LATE AGAIN"), ("ch1/p002", "s1", "effect", None)]
+
+    gl = json.load(open(rv.glossary_path()))
+    gl["terms"][0].pop("variants")                                  # without the accepted variant, the whole-line entry is asked about
+    review.dump(gl, rv.glossary_path())
+    assert rv.index([])[1] == 2
+    new = [n for n in rv.notes().values() if "Good day" in n["say"]]
+    assert sorted(n["page"] for n in new) == ["ch1/p001", "ch1/p002"] and all(n["replace"] == "GOOD DAY" for n in new)
+
+
+def test_a_rule_made_by_the_reviewer_is_not_asked_about_again_by_the_glossary_check(rv):
+    rv.rule("Kosaku", was=["Kousaku"], section="characters")
+    assert rv.index([])[1] == 0

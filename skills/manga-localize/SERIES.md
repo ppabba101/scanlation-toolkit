@@ -32,7 +32,10 @@ They live in the run folder (`rig/run.py init` creates the first and third, empt
   how they speak; for a sign or effect, how it is set or drawn when that is constant>"}`.
   A sound that means the same thing is the same word in chapter 3 and chapter 80; a
   recurring signboard is set the same way every time. `"locked": true` marks an entry a
-  human reviewer set (`review.py rule`).
+  human reviewer set (`review.py rule`); its `"was"` list holds the renderings the reviewer
+  ruled out, which are never used again. `"variants": ["..."]` (optional) lists other forms
+  that are also right, a short form or a nickname, so the review check that compares
+  finished lines with the glossary does not ask about them.
 - `styles.json`: every KIND of lettering the series uses (FONTS.md section 2). One style,
   one face, one weight.
 - `series.md`: the rules particular to this series, added to every page agent's brief:

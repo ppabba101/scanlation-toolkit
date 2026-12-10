@@ -220,11 +220,14 @@ class Review:
         lock.close()
         seen = {n.get("key") for n in self.notes().values()}
         new = 0
+        regs_of = {pid: self.regions(p) for pid, p in pages.items()}
+        text = self.text_findings(regs_of)
         for p in pages.values():
-            regs = self.regions(p)
+            regs = regs_of[p["id"]]
             flags = [f for f in p.get("flags") or [] if isinstance(f, dict)]
             flags += [{"kind": "wording", "by": "text", "region": rid, "say": "Japanese characters in the English"}
                       for rid, r in regs.items() if r.get("typeset") and CJK.search(r.get("en") or "")]
+            flags += text.get(p["id"], [])
             for f in flags:
                 reg = regs.get(f.get("region") or "")
                 box = f.get("box") if is_box(f.get("box")) else (reg or {}).get("box")
@@ -245,9 +248,64 @@ class Review:
                 kind = FLAG_KINDS.get(f.get("kind"), f.get("kind"))
                 self.add({"ev": "note", "page": p["id"], "region": f.get("region") if reg else None, "box": [int(v) for v in box],
                           "kind": kind if kind in KINDS else "other", "say": norm(f.get("say")), "by": "check:" + str(f.get("by")),
-                          "status": "proposed", "key": key, **({"whole_page": True} if whole else {})})
+                          "status": "proposed", "key": key, **({"whole_page": True} if whole else {}),
+                          **({"replace": f["replace"], "en_was": reg.get("en") or ""} if f.get("replace") and reg and reg.get("typeset") else {})})
                 new += 1
         return len(pages), new
+
+    def text_findings(self, regs_of):
+        """Findings that need no model and no picture, only every page's lines side by side: {page id: [finding]}.
+        A rendering the glossary rules out; a line that IS a glossary entry and is not given its rendering; the same
+        Japanese given different English in different places. Each is only a question for the reviewer, and on a
+        typeset line it carries the wording that would settle it, so confirming it costs nothing."""
+        out = {}
+        squeeze = lambda s: re.sub(r"\s+", "", str(s or ""))                              # noqa: E731
+        plain = lambda s: re.sub(r"[^a-z0-9]+", " ", str(s or "").lower()).strip()        # noqa: E731
+        has = lambda en, w: bool(plain(w)) and re.search(r"(?<![a-z0-9])" + re.escape(plain(w)) + r"(?![a-z0-9])", plain(en))  # noqa: E731
+        cased = lambda new, old: norm(new).upper() if old.isupper() else norm(new)        # noqa: E731
+        swept = {(n["page"], n.get("region")) for n in self.notes().values()
+                 if str(n.get("by")).startswith("sweep:") and (n["status"] in OPEN or n["status"] == "dismissed")}
+
+        def flag(pid, rid, r, by, say, new=None):
+            if (pid, rid) not in swept:                             # a rule's own sweep already asked about this line
+                out.setdefault(pid, []).append({"kind": ("term" if by == "glossary" else "wording") if r.get("typeset") else "effect",
+                                                "by": by, "region": rid, "say": say, "replace": new})
+
+        gl = load(self.glossary_path()) or {}
+        entries = [x for k in SECTIONS for x in (gl.get(k) if isinstance(gl.get(k), list) else []) if isinstance(x, dict) and norm(x.get("en"))]
+        ruled = {squeeze(x.get("ja")) for x in entries} - {""}
+        same = {}
+        for pid, regs in regs_of.items():
+            for rid, r in regs.items():
+                en, ja = norm(r.get("en")), squeeze(r.get("ja"))
+                if not en:
+                    continue
+                for x in entries:
+                    want, good = norm(x["en"]), [x["en"]] + [v for v in x.get("variants") or [] if isinstance(v, str)]
+                    bad = [w for w in x.get("was") or [] if isinstance(w, str) and plain(w)] if x.get("locked") else []
+                    hit = next((w for w in bad if has(en, w)), None)
+                    if hit and not any(has(en, g) for g in good):
+                        pat = re.compile(r"(?<![A-Za-z0-9])" + re.escape(norm(hit)) + r"(?![A-Za-z0-9])", re.I)
+                        new = pat.sub(lambda m: want.upper() if m.group(0).isupper() else want, en)
+                        flag(pid, rid, r, "glossary", f'the glossary rules out "{norm(hit)}": it is {want}', new if new != en else None)
+                    elif ja and ja == squeeze(x.get("ja")) and not any(has(en, g) for g in good):
+                        flag(pid, rid, r, "glossary", f"the glossary has {x.get('ja')} as {want}", cased(want, en))
+                core = re.sub(r"[\W_ー〜～]+", "", ja)
+                if ja not in ruled and len(core) >= (6 if r.get("typeset") else 2):       # short spoken lines vary by context
+                    same.setdefault(core, []).append((pid, rid, r))
+        for core, rows in same.items():
+            said = {}
+            for pid, rid, r in rows:
+                said.setdefault(plain(r.get("en")), []).append((pid, rid, r))
+            if len(said) < 2:
+                continue
+            usual = max(said.values(), key=len)                     # the commonest rendering; the earliest of equals
+            first = usual[0]
+            for rows2 in said.values():
+                for pid, rid, r in rows2 if rows2 is not usual else []:
+                    flag(pid, rid, r, "consistency", f'the same Japanese reads "{norm(first[2].get("en"))}" elsewhere (first on {first[0]} {first[1]})',
+                         cased(first[2].get("en"), norm(r.get("en"))))
+        return out
 
     def styles(self, p):
         """The style sheet the typesetter will use for this page, found where it looks: {name: settings}."""
@@ -1085,6 +1143,9 @@ def make_handler(rv):
                             rv.reject(nid, b.get("say", ""))
                         elif act == "confirm":
                             rv.status(nid, "open")
+                            n = rv.note(nid)                            # a finding that came with its wording is settled on the spot
+                            if n.get("replace") and rv.lane(n, rv.regions(rv.page(n["page"])).get(n.get("region") or "")) == "free":
+                                rv.apply(nid)
                         elif act in ("dismiss", "wontfix", "drop"):
                             rv.drop(nid, b.get("say", ""))
                         elif act == "revert":

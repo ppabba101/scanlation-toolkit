@@ -24,6 +24,14 @@
   effect whose letters read out of order, a large leftover, Japanese characters in an English line) arrives as
   *proposed* notes: confirm or dismiss. Nothing is ever fixed on a machine finding alone. A dismissed finding
   does not come back unless the line it was about has been reworded since.
+- **Two checks read every page's lines side by side, with no model.** *Glossary*: a line that uses a rendering a
+  locked glossary entry rules out (its `was` list), or a line whose Japanese is exactly a glossary entry and whose
+  English is neither its `en` nor one of its `variants`. *Consistency*: the same Japanese given different English
+  in different places; the commonest rendering is proposed for the others. Sound effects are compared whatever
+  their length, spoken lines only from six characters up, because short replies rightly vary with context. On a
+  typeset line the finding carries the wording that would settle it, so Confirm re-sets the line on the spot at
+  no cost; on a drawn effect it is only a question, since fixing it costs image calls. These run at
+  `review.py index`, and have been tried on drawn test pages only, not on a real chapter.
 - **No note is ever stuck.** A fix you reject goes to an agent with your words. A note that failed, came back
   with an agent's question, or sits in a staged job you will not run can be reopened (with your answer) or
   dropped. A page cannot be approved while a note on it is unsettled.
