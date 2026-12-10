@@ -135,3 +135,34 @@ def test_one_balloon_given_two_regions_is_said_and_no_neck_is_invented(tmp_path)
     assert job["b1"]["shares_balloon_with"] == ["b2"] and "joined_with" not in job["b1"]
     # so that the two lines are not set on top of each other, each keeps the part nearest its own lettering
     assert not (lobe["b1"] & lobe["b2"]).any() and all((text[k] & lobe[k]).sum() == text[k].sum() for k in lobe)
+
+
+# ------------------------------------------------------------------------------------------------ small marks beside the text
+
+def marked_balloon(d, marks):
+    """Two columns of lettering in a balloon, the box tight round them, and small dark marks just outside the box
+    beside the top characters (where reading aids and dots sit). Each mark is (column side, row, width, height)."""
+    img = blank()
+    balloon(img, ((330, 240), (100, 120)))
+    column(img, 340, 170, 5)
+    column(img, 300, 170, 4)
+    for side, row, w, h in marks:
+        x = 364 if side == "right" else 296 - w
+        cv2.rectangle(img, (x, 185 + row * 26), (x + w - 1, 185 + row * 26 + h - 1), (0, 0, 0), -1)
+    return balloons(d, img, [{**region("b1", [297, 176, 361, 303]), "marks_cleared_px": 999}])
+
+
+def test_a_dot_cleared_beside_the_text_is_counted_in_the_job_and_not_flagged(tmp_path):
+    """Every balloon on a page used to carry the same warning, for a handful of pixels beside thousands of lettering."""
+    out, job, _, text = marked_balloon(tmp_path, [("right", 0, 3, 3), ("left", 1, 4, 4)])
+    assert job["b1"]["marks_cleared_px"] == 25, "the exact count is kept, and a figure left in the list is not passed on"
+    assert "small marks" not in out and "1 balloon(s), 0 flagged;" in out, out
+    assert text["b1"][185:188, 364:367].all(), "the dot is still cleared"
+
+
+def test_marks_that_are_a_fair_share_of_the_lettering_are_still_flagged(tmp_path):
+    out, job, _, _ = marked_balloon(tmp_path, [("right", 0, 7, 9), ("right", 1, 7, 9), ("left", 0, 7, 9), ("left", 1, 7, 9)])
+    assert job["b1"]["marks_cleared_px"] == 252
+    assert "also cleared 252 px of small marks beside the text, 19% of the lettering" in out and "1 balloon(s), 1 flagged;" in out, out
+    out, job, _, _ = marked_balloon(tmp_path, [])
+    assert "marks_cleared_px" not in job["b1"] and "0 flagged" in out

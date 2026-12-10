@@ -27,6 +27,13 @@ from .common import die, dilate, erode, fill_holes, gray, load_rgb, save_mask, s
 from .view import _font, ruler_view
 
 
+# Small marks cleared beside the text (reading aids, a trailing dot) are flagged only from this share of
+# the balloon's own lettering. Nearly every balloon has a dot or two: on a page of eleven balloons all
+# eleven were flagged, for 5 to 120 px beside 1,900 to 16,700 px of lettering (6% at the very most),
+# and a column where every row is flagged is a column nobody reads. A starting value.
+SMALL_MARKS_SHARE = 0.10
+
+
 def _limit(box, shape, k=1.3):
     H, W = shape
     x0, y0, x1, y1 = box
@@ -273,7 +280,7 @@ def cmd_balloons(a) -> None:
             die(f"region {rid} has no box")
         x0, y0, x1, y1 = (int(v) for v in r["box"])
         x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
-        entry = {k: v for k, v in r.items() if k not in ("box", "joined_with", "shares_balloon_with")}
+        entry = {k: v for k, v in r.items() if k not in ("box", "joined_with", "shares_balloon_with", "marks_cleared_px")}
         entry.update(join_marks.get(rid, {}))     # lobes of a joined balloon name each other, for the steps after this one
         import re as _re
         if r.get("text") and r.get("ja") and not _re.sub(r"[\s…‥・.。、,!?！？ー〜~\-―─]+", "", r["ja"]):
@@ -318,6 +325,7 @@ def cmd_balloons(a) -> None:
         # leftover Japanese. Inside a white balloon, any small dark mark close to the removed
         # text and well clear of the outline is lettering too.
         swept = 0
+        own_px = int(text.sum())                 # the lettering found in the box, before anything beside it is added
         if text.sum() >= 12 and not info.get("fallback") and not info["light_on_dark"] and info["ground"] >= 225:
             nt, labt, stt, _ = cv2.connectedComponentsWithStats(text.astype(np.uint8), connectivity=8)
             hs = sorted(int(stt[i, cv2.CC_STAT_HEIGHT]) for i in range(1, nt) if stt[i, cv2.CC_STAT_AREA] >= 6)
@@ -344,7 +352,10 @@ def cmd_balloons(a) -> None:
             # took the arrows of a diagram. Tight boxes are dealt with before this tool (the read
             # brief) and after it (`mt check`, the second reader).
             if swept:
-                flags.append(f"also cleared {swept} px of small marks beside the text (reading aids, dots): check nothing drawn was taken")
+                entry["marks_cleared_px"] = swept        # the exact count stays in the job for anyone who wants it
+                if swept >= SMALL_MARKS_SHARE * own_px:
+                    flags.append(f"also cleared {swept} px of small marks beside the text, {swept / max(1, own_px):.0%} of the lettering "
+                                 f"itself (reading aids, dots): check nothing drawn was taken")
         info["ink_px"] = int(text.sum())
         tmask = dilate(text, 2.0)
         grow = 3.0 if info["light_on_dark"] else 1.5
