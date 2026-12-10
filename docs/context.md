@@ -1,0 +1,87 @@
+# Story context for agents that work apart
+
+The runner cuts a chapter into groups of a few pages and gives each group to a separate agent. That agent knows
+nothing of the pages before its own. Japanese leaves out subjects, and when the agent picks the wrong person the
+English still reads well, so nobody notices afterwards. This page is about the small amount of story the runner
+can hand each agent.
+
+**None of this has been run on a real chapter.** It is covered by tests with a stand-in agent and made-up
+files. Whether it changes what page agents write, and what it costs, has not been measured.
+
+Everything here is optional. A run folder without these files behaves as it did before they existed.
+
+## The chapter carry-in
+
+`RUN_DIR/context/<chapter>.md` is a short note on what came before a chapter. `<chapter>` is the chapter's name
+as `run.py status` and the `out/` folder show it. When the file exists, the runner puts it in the brief of every
+group of that chapter, marked as background that is not on the pages and is not to be lettered.
+
+About 150 words, under four labels. An example with invented people:
+
+```
+Just happened: Mio found the unsigned letter in her brother's desk and hid it before Captain Doi came in. Doi
+has ordered the whole crew ashore by morning.
+On stage: Mio (deckhand, 15), Captain Doi (her guardian, curt with her), Ren (the cook, on Mio's side).
+Open referents: "that" and "the paper" are the letter. "He" in Mio's thoughts is her brother Sota, who has not
+appeared yet. Doi's "you two" means Mio and Ren.
+Withheld: who wrote the letter. Whether the pilot is a man or a woman: use no pronoun for the pilot.
+```
+
+- **The limit is enforced.** Only the first 150 words reach the agents (`[context] max_words` in `run.toml`).
+  A longer file is cut there, the cut is marked in the brief, and `run.log` carries a warning naming the file.
+- **Why so short.** One published comparison of context lengths for manga translation (a single 2024 model, 214
+  pages) found that a short running summary helped and that more context than that did not. That is a reason to
+  keep this small. It is not proof that it helps here.
+- **It is yours to edit.** Plain text. Anything inside `<!-- -->` is left out of the brief, so you can keep
+  notes to yourself in the file.
+- **What it cannot do.** It describes what came before the chapter. A group in the middle of a chapter still
+  knows nothing of that chapter's earlier pages.
+
+## Writing the carry-ins with a skim
+
+```bash
+python rig/run.py skim runs/my-series
+```
+
+```
+ch-001: 18 pages skimmed in 4 min; carry-in 131 words -> context/ch-002.md; +3 glossary
+ch-002: 20 pages skimmed in 5 min; carry-in 148 words -> context/ch-003.md
+ch-003: 19 pages skimmed in 4 min; carry-in 140 words, kept in skim/ch-003/carry-in.md (no later chapter in this run)
+3 chapter(s) skimmed, 0 already done, 2 carry-in file(s) written under runs/my-series/context. ...
+```
+
+(The figures above show the shape of the output. They are not measurements.)
+
+The skim starts one agent per chapter, strictly in chapter order, one at a time. Each gets its chapter's pages
+shrunk to 1400 px high, the glossary, and the note the agent before it left, and writes the note for the
+**next** chapter plus any names it proposes for the glossary. The brief it is given is
+`skills/manga-localize/prompts/agent-brief-series-skim.md`.
+
+- Run it **before** the run. It refuses to start beside a live runner, so that every group of a chapter gets
+  the same note.
+- **Read what it wrote** before starting the run. Each note goes to every agent of its chapter, so one wrong
+  name in it is a wrong name on every page of that chapter.
+- It **never replaces** a `context/` file that exists, and it does not skim a chapter whose following chapter
+  already has its file. Chapters already skimmed are not skimmed again. To have one redone, remove
+  `skim/<chapter>/` and the following chapter's file.
+- It **stops at the first chapter whose agent leaves no note**, with a non-zero exit, because every later note
+  would be built on a gap. The message names the agent's log. Fix the command and run it again, or write that
+  one file yourself and the skim carries on from there.
+- The first chapter gets no note unless you write `context/<first chapter>.md` yourself.
+- It uses the `[agent]` command unless `[context] skim_command` names another (a cheaper model is a reasonable
+  thing to try here). An agent wrapper that decides it is finished by looking for page folders, such as
+  `rig/agents/pi-agent.sh`, is the wrong command for a skim: give it a plain one.
+- The skim agent's own tokens cost what your agent costs. The runner does not count them: `max_paid_calls`
+  counts image-model and reader calls only, and a skim makes none.
+
+Settings, in `run.toml`:
+
+```toml
+[context]
+max_words = 150      # words of a carry-in that reach the agents
+skim_command = ""    # the agent the skim starts; empty = the [agent] command
+skim_height = 1400   # the skim agent gets the pages shrunk to this height in pixels
+```
+
+Whether 1400 px is enough to follow a chapter's dialogue on your scans is untested. If the skim's notes say it
+could not read the pages, raise it.

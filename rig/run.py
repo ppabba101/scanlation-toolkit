@@ -6,6 +6,8 @@ and stops by itself. No model watches it.
   run.py run [RUN_DIR] [--lane NAME] work through the queue; safe to stop and start again (state is in queue.json).
                                      --lane: with that [lanes.NAME] agent, stopping by its allowance (see schedule.py)
   run.py status [RUN_DIR]            what is done, running, failed; pace; pages flagged for a look
+  run.py skim [RUN_DIR]              before a run: one agent per chapter, in order, writes the next chapter's
+                                     background note (context/<chapter>.md, given to every group of it); context.py
   run.py requeue [RUN_DIR] ID...     put groups back in the queue (a failed group, or one to be done again)
   touch RUN_DIR/PAUSE                no new group is started; the running ones finish; remove the file to carry on
 
@@ -51,6 +53,7 @@ DEFAULTS = {
     "pack": {"preset": "", "format": "cbz", "series": ""},
     "notify": {"command": ""},
     "schedule": {"stop_at": 95.0, "margin": 1.25, "min_hours_left": 0.75, "end_before_reset_minutes": 45},
+    "context": {"max_words": 150, "skim_command": "", "skim_height": 1400},
 }
 LANE = {"agent": "", "name": "", "usage": "", "rate": 5.0, "workers": 0, "max_window_hours": 16.0, "stop_at": 0.0}
 MODES = {
@@ -90,6 +93,12 @@ mode = "full"              # "full" = dialogue and sound effects; "dialogue" = s
 glossary = "glossary.json" # names, terms, signs and effects every agent must follow; grows from agents' proposals
 styles = "styles.json"     # optional style sheet shared by every group; left out if the file does not exist
 notes = "series.md"        # optional: rules particular to this series, added to every brief
+
+[context]
+max_words = 150            # context/<chapter>.md, when you or `run.py skim` wrote one, is given to every group of
+                           # that chapter as background; only its first max_words words are, and the log says so
+skim_command = ""          # the agent `run.py skim` starts, one per chapter in order; empty = the [agent] command
+skim_height = 1400         # the skim agent gets the pages shrunk to this height in pixels
 
 [restore]
 backend = "local"          # where art is restored: "local", "http" (a GPU box running restore_server.py), "modal",
@@ -295,6 +304,8 @@ class Run:
                 text = f.read().strip()
             if text:
                 notes = "\nRules particular to this series (they outrank the general brief where the two differ):\n" + text + "\n"
+        import context
+        notes += context.block(self, g["chapter"])                  # what came before this chapter, when a file says
         with open(os.path.join(HERE, "brief-head.txt")) as f:
             head = f.read()
         with open(body) as f:
@@ -890,6 +901,13 @@ def main(argv):
     if cmd == "requeue":
         root = rest[0] if rest and os.path.exists(os.path.join(rest[0], "run.toml")) else "."
         return Run(root).requeue(rest[1:] if root != "." else rest)
+    if cmd == "skim":
+        import context
+        if rest and rest[0] in ("-h", "--help"):
+            print(context.__doc__)
+            return
+        root = rest[0] if rest and os.path.exists(os.path.join(rest[0], "run.toml")) else "."
+        return context.skim(Run(root), rest[1:] if root != "." else rest)
     if cmd in ("run", "status"):
         lane = None
         for i, x in enumerate(rest):

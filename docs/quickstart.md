@@ -74,6 +74,7 @@ Put each chapter's pages in its own folder (file names in reading order), then:
 python rig/run.py init runs/my-series --pages /path/to/chapters
 $EDITOR runs/my-series/run.toml            # confirm your right to the pages; the agent command; how many agents
 $EDITOR runs/my-series/series.md           # this series' own rules: names, honorifics, tone
+python rig/run.py skim runs/my-series      # optional: a short background note per chapter (context.md)
 python rig/run.py run runs/my-series       # safe to stop and start again
 python rig/run.py status runs/my-series
 python skills/manga-localize/tools/review.py serve runs/my-series

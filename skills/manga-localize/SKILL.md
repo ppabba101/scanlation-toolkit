@@ -125,6 +125,11 @@ space. The English must be correct, natural English in the speaker's voice; a di
 a lisp or a catchphrase stays one. Record source and English for every region in
 `job.json`, including the ones you leave.
 
+A brief from the chapter runner may carry a "Background to this chapter" note: a few
+lines on the pages before yours, so that you know who is on stage and who a "he" or
+"that" points back to. Use it to decide who a line is about. It is not on your pages
+and is never lettered, and where a page plainly shows otherwise the page wins.
+
 Each effect gets a real English effect that fits the action; read them back in panel
 order: they should tell the sequence (catch, then slam), and two effects saying the
 same thing means one is misread. **Never break an effect word to make it fit.** An

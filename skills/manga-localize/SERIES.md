@@ -41,9 +41,22 @@ They live in the run folder (`rig/run.py init` creates the first and third, empt
 - `series.md`: the rules particular to this series, added to every page agent's brief:
   the honorific policy with an example, name order, how stutters, laughter and trailing
   off are written, anything a letterer new to the series gets wrong.
-- `synopsis.md` (optional, for you and for a skim or read agent): who is who and what
-  has happened, a paragraph per chapter. Page agents do not get it; they translate so
-  each line stands on its own.
+- `synopsis.md` (optional, for you and for a read agent): who is who and what has
+  happened, a paragraph per chapter. Page agents do not get it; what they get of the
+  story is the chapter carry-in, and nothing longer.
+- `context/<chapter>.md` (optional): the **chapter carry-in**, the one piece of story a
+  page agent is given. About 150 words under four labels: `Just happened:`, `On stage:`,
+  `Open referents:` (who "he" or "that" points back to going in) and `Withheld:` (what
+  the story is hiding, which nobody may give away in a pronoun). `<chapter>` is the
+  chapter's name as `run.py status` and `out/` show it. When the file exists the runner
+  puts it in the brief of every group of that chapter, marked as background that is not
+  to be lettered. Only its first 150 words are given (`[context] max_words` in
+  `run.toml`), and the run log warns when a file was cut. Write it yourself or let the
+  skim write it (Order, step 2), then correct it: it is plain text, anything inside
+  `<!-- -->` stays yours, and the skim never replaces a file that exists. It is short on
+  purpose. One published comparison of context lengths for manga translation (a single
+  2024 model, 214 pages) found that a short running summary helped and that longer
+  context did not; that is a reason to keep this small, not proof that it works here.
 
 **One writer.** Page agents never edit these files. They write `proposals.json` beside
 their copy of the glossary, in the same shape (a new name, term, sign or effect); the
@@ -58,10 +71,19 @@ settles each with a rule.
 1. **The series files** before any page is lettered. Either write them yourself, or give
    one strong agent `prompts/agent-brief-series-bible.md`: it reads the first chapters in
    full and samples later ones.
-2. **Optionally, a skim in order** (`prompts/agent-brief-series-skim.md`): one agent,
-   chapters strictly in order, text out only. A translation needs what came before, and
-   reading a hundred chapters in full in order would take days; the skim is the cheap
-   sequential part that lets everything else run in parallel.
+2. **Optionally, a skim in order**: `python rig/run.py skim RUN_DIR`. One agent per
+   chapter, strictly in chapter order, each given the chapter's pages shrunk and the
+   note the agent before it left (`prompts/agent-brief-series-skim.md`). It letters
+   nothing. It leaves the carry-in for the NEXT chapter (`context/<next chapter>.md`)
+   and proposes names for the glossary, which the runner merges as it does a page
+   agent's. A translation needs what came before, and reading a hundred chapters in
+   full in order would take days; the skim is the cheap sequential part that lets
+   everything else run in parallel. Run it before the run, not during (it refuses
+   beside a live runner), and read what it wrote: a wrong note misleads every agent of
+   its chapter. It stops at the first chapter whose agent leaves no note; chapters
+   already skimmed are not redone. What it does not give: the first chapter has no note
+   unless you write one, and a group in the middle of a chapter still knows nothing of
+   that chapter's earlier pages.
 3. **One short chapter with one agent.** Look at every page of it. This is where you
    find what `series.md` and the glossary still need to say; every rule added now is
    applied two thousand times.
@@ -78,7 +100,7 @@ settles each with a rule.
 
 - **Model capacity.** Rate limits, or a subscription's allowance, usually set the number
   of agents. A second provider buys parallel slots, not faster pages.
-- **Chapter order.** Only the skim is sequential.
+- **Chapter order.** Only the skim is sequential: one agent at a time.
 - **This machine's memory.** Every page agent runs the mask tools here, and the
   inpainting network is a local model unless a remote restore backend is set. Many
   agents restoring at once can exhaust a laptop's memory within minutes. Send restores
@@ -137,7 +159,10 @@ python tools/pack.py selftest
 
 ## Not yet run
 
-- The series-bible and skim briefs are designs: neither has been run on a real series,
-  and the skim-then-parallel order has not been measured.
+- The series-bible brief is a design that has not been run on a real series. The skim
+  (`run.py skim`) and the chapter carry-in have been run only with a stand-in agent in
+  the test suite, never on a real chapter: whether a note this short changes what page
+  agents write, whether pages shrunk to 1400 px are enough to follow a chapter, and
+  what a skim costs are all unmeasured, and so is the skim-then-parallel order.
 - How many page agents one machine holds with restoration running locally is known
   only roughly; find it by raising the count and watching memory.

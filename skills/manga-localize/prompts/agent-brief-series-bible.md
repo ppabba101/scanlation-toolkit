@@ -45,9 +45,11 @@ chapter, page and box.
 The chapter runner already adds every agent proposal whose source text is new to
 `glossary.json`, and a reviewer's rule locks an entry. What is left for a keeper:
 
-- Skim files (`skim/<chapter>.json`): add their `proposals` to the glossary unless an
-  entry already covers the same source text, and append each `synopsis` to
-  `synopsis.md` under the chapter's heading.
+- The skim's notes (`context/<chapter>.md`, written by `rig/run.py skim`; its glossary
+  proposals are merged by the runner too): read them in chapter order against
+  `synopsis.md`. Each is given to every page agent of its chapter, so a wrong name in
+  one is a wrong name on twenty pages: correct the file itself, and keep it under 150
+  words.
 - Two entries for one thing (the same name proposed twice under different source
   spellings, an effect given two English words): keep the earlier, and list the pages
   that used the other so they can be re-lettered, in your report.
