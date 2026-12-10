@@ -161,3 +161,35 @@ digest_hours = 6
 Every that many hours the notify command gets one line: pages lettered and groups finished and failed since the
 run began, groups running and waiting, paid calls, any group that has written nothing lately, and the agents'
 tokens when they are known. The same line goes to `run.log`.
+
+## What the agent is told: time and budget
+
+An agent has no clock. Left alone it will spend its last twenty minutes starting a page it cannot finish, and it
+does not know that `max_minutes` exists. So in a chapter run every `./mt` command ends with one line, written
+after the command's own output:
+
+```
+[run] 112 of 150 min used (38 left) | paid calls: 9 in this group, 96+ of 200 in the run | 4 pages in this group
+```
+
+- Minutes are counted from when the group's agent was started, against `[run] max_minutes`. Near the end the
+  line says that the job is stopped at the limit.
+- Paid calls are the image-model and reader calls this group has made, and, when `max_paid_calls` is set, the
+  run's count against that cap. The run's figure is the count when the group started plus this group's own, so
+  with several agents at work it is a floor (hence the `+`).
+- The brief tells the agent what the line is. Nothing else in the brief changes.
+
+The runner writes these figures into the `mt` launcher of each page folder as environment variables
+(`MT_RIG_STARTED`, `MT_RIG_MAX_MINUTES`, `MT_RIG_PAID_CAP`, `MT_RIG_PAID_BEFORE`, `MT_RIG_PAGES`). With none of
+them set, which is how `mt` runs by hand and in the review tool's fix jobs, it prints nothing extra. The line
+goes to standard error, so a command whose output is piped or parsed is not disturbed.
+
+**A command repeated unchanged.** In a run, `mt` also notices when the same command line is run three times in
+a row in one folder and none of the files it reads has changed in between, and says so above the time line.
+That is the usual sign of an agent going round in a circle, and three identical image edits are three paid
+calls. Re-running a command after editing what it reads (the job file, a mask) is not a repeat. The file a
+command writes with `--out` is left out of the comparison. The count is kept in `mt-repeat.json` in the group
+folder and starts again with each attempt of the group.
+
+Both were tested by running `mt` itself with those variables set, and through a launcher the runner wrote. No
+real agent has yet been run with them, so whether agents act on the line is not known.

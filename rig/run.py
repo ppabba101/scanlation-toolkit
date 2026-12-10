@@ -348,7 +348,7 @@ class Run:
                     ImageOps.exif_transpose(im).convert("RGB").save(dst)    # a scan saved turned, with the turn only in its metadata
             launcher = os.path.join(d, "mt")
             with open(launcher, "w") as f:
-                f.write("#!/bin/sh\nexport MT_USAGE_LOG=" + shlex.quote(os.path.join(gd, "image-calls.jsonl")) + "\nexec "
+                f.write("#!/bin/sh\nexport MT_USAGE_LOG=" + shlex.quote(os.path.join(gd, "image-calls.jsonl")) + self.budget_exports(g) + "\nexec "
                         + shlex.quote(self.python) + " " + shlex.quote(os.path.join(self.skill, "tools", "mt.py")) + ' "$@"\n')
             os.chmod(launcher, 0o755)
             folders.append(d)
@@ -757,6 +757,7 @@ class Run:
         workers, limit = int(self.cfg["run"]["workers"]), float(self.cfg["run"]["max_minutes"]) * 60
         cap = int(self.cfg["run"]["max_paid_calls"])
         pause = os.path.join(self.root, "PAUSE")
+        self._paid_now = lambda: self.paid_calls(q, t0)             # for the figures a group's launcher hands its agent
         while True:
             passes += 1
             try:
@@ -915,6 +916,14 @@ class Run:
             usd = [ledger.money(self.tokens_of(g), prices, g.get("agent") or "")[0] for g in groups]
             line += f"; ${sum(x for x in usd if x is not None):,.2f} by prices.toml"
         return [line]
+
+    # ---- run operations: what the launcher tells the agent (mtlib/budget.py prints it after every mt command)
+    def budget_exports(self, g):
+        """More variables for the `mt` launcher's export line: when the group started, its time limit, the run's
+        paid calls so far and their cap, and the pages in the group."""
+        paid = getattr(self, "_paid_now", lambda: 0)()
+        return (f" MT_RIG_STARTED={int(time.time())} MT_RIG_MAX_MINUTES={float(self.cfg['run']['max_minutes']):g}"
+                f" MT_RIG_PAID_CAP={int(self.cfg['run']['max_paid_calls'])} MT_RIG_PAID_BEFORE={paid} MT_RIG_PAGES={len(g['pages'])}")
 
     # ---- run operations: a stuck agent, a dead runner (docs/operations.md)
     def idle(self, g):
