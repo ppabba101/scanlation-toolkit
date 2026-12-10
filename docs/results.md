@@ -90,7 +90,9 @@ by sampling and are the reason the review loop exists.
 
 What the tools cannot judge at all: whether the translation is right, whether a joke survived, whether a
 character's voice is consistent. A second reader from another model family finds missed lettering; it does not
-find a mistranslation that reads well.
+find a mistranslation that reads well. `mt secondread --translation` (see [review.md](review.md)) was added after
+the runs on this page to ask that reader a closed list of questions about each line. It has been tried on drawn
+test pages only, so nothing here measures it.
 
 ## What moved quality and cost most
 

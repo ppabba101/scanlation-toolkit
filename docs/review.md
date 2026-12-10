@@ -74,6 +74,50 @@ the same file twice files nothing new. The file holds the pages' text: keep it a
 
 Tick "most to look at first" to sort a chapter by open notes.
 
+## Asking a second model about the translation
+
+Nothing above checks whether the English says what the Japanese says. This does, and what it finds comes to you
+as questions:
+
+```bash
+mt secondread source.png --translation --inventory inventory.json --out work/translation-check.json
+```
+
+Run in a page folder, it makes one paid call to the reader endpoint ([gateway.md](gateway.md)) with the source
+page, each line's Japanese and English, who speaks to whom where the inventory records it (`speaker`, `to`,
+`subject`), and the glossary entries that occur on the page. The reader may report only seven things:
+
+| Kind | Means |
+|---|---|
+| `polarity` | a negation or a question is flipped |
+| `speaker` | the line is attributed to, or addressed to, the wrong person |
+| `pronoun` | wrong person or gender for a subject the Japanese leaves out |
+| `dropped` | content in the Japanese is missing from the English |
+| `added` | the English states content that is not in the Japanese |
+| `name` | a name or term is not as the glossary has it |
+| `number` | a figure is different |
+
+It is told never to write English, and the tool keeps only four fields of each finding: the line, the kind, one
+sentence of reason, and what in the panel or the Japanese supports it. A rewrite has no field to arrive in, and
+nothing from the reader is ever applied to a page. A finding of any other kind, about a line that is not in the
+inventory, or with no support named, is dropped and counted. A reply that does not parse is an error with the raw
+reply kept, and on the review page it shows as one note saying the page was not checked.
+
+`review.py index` files each finding as a *proposed* note that begins with its kind ("polarity: ..."). Confirm or
+dismiss it like any other finding; a confirmed one is an ordinary note, and the wording is yours to type. A
+finding about a line that has been reworded since it was made is not filed.
+
+- **Use a different model family.** The point is a reader that did not make the translation: a model is lenient
+  with its own family's work. Set `MT_READ_MODEL` to a model from another family than the page agents.
+- **Every page or a sample: you choose.** By hand, run it on the pages you want. In a chapter run, `[run]
+  translation_check = N` in `run.toml` has the agents run it on every Nth page of each chapter (1 is every page;
+  0, the default, is off). Each call costs money and counts toward `max_paid_calls`.
+- **Not measured.** It has been tried against a stand-in endpoint on drawn test pages only. It has not been run on
+  a real page, so how often it raises a false alarm is unknown. Your confirms and dismissals of the notes marked
+  `check:translation` in `notes.jsonl` are what will measure that; until then every finding is a question.
+- **What it cannot do.** It sees one page and nothing of earlier ones. It is shown the English and can be led by
+  it. Its own Japanese may be the weaker reading. It says nothing about style, voice or whether a joke survived.
+
 ## From a terminal (and for an agent taking dictation)
 
 ```bash

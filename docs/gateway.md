@@ -16,6 +16,10 @@ serve `POST /v1/images/edits` (multipart, with `image`, `mask`, `quality`) and `
 image input. `python skills/manga-localize/tools/mt.py doctor` lists the endpoint's models and says whether the
 two it needs are there. Every call is logged to `image-calls.jsonl` with its receipt.
 
+`mt secondread --translation` (see [review.md](review.md)) is one more reader call a page, switched on by the
+operator. It is only worth its cost when `MT_READ_MODEL` is from another model family than the agent that
+translated.
+
 A metered API key works with nothing else to set up. The rest of this page is for running those calls on a
 subscription instead.
 

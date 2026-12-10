@@ -40,6 +40,7 @@ image data to the model endpoint the operator configured, and each call costs mo
 | `edit` | a crop of the page round one effect (and a reference crop with `--ref`) | the image model draws the English lettering |
 | `secondread` | the whole page | a model from another family lists the lettering it sees |
 | `readback` | a crop of each finished English effect | the same reader boxes the letters so their order can be judged |
+| `secondread --translation` | the whole source page, each line's Japanese and English, and the glossary entries that occur on the page | the same reader says where the English does not say what the Japanese says |
 
 `restore`, and `balloons` when it restores a toned balloon, run LaMa on this machine
 unless the operator set a remote restore backend; then the crops under the mask go to
@@ -382,6 +383,23 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    touching an effect, see-through letters, repeats that do not match, misspellings.
    Fix, look again, and stop only when the list is empty or what is left is beyond
    the tools; then say exactly what is left and where.
+
+**Checking the translation (only when the operator or the brief asks for it).** `mt
+secondread source.png --translation --inventory inventory.json --out
+work/translation-check.json` shows the source page to the reader with each line's
+Japanese and English (the English from `job.json` where the two files differ), who
+speaks to whom where the inventory says (`speaker`, `to`, `subject`), and the glossary
+entries that occur on the page. The reader may answer only with findings from a closed
+list: `polarity` (a negation or a question flipped), `speaker` (attributed or addressed
+to the wrong person), `pronoun` (wrong person or gender for a subject the Japanese
+leaves out), `dropped`, `added`, `name` (not as the glossary has it), `number`. It
+never writes English; anything else it says is dropped and counted. It is one paid call
+a page, and only worth making when the reader (`MT_READ_MODEL`) is from a different
+model family than you. It has not been run on a real page and its false-alarm rate is
+unknown: a finding is a question for the reviewer (`review.py index` files it as a
+proposed note), so do not reword a line on its word alone and do not run it again to
+clear a finding. A reply that does not parse is an error, not a clean page; `--reuse`
+reads the saved reply again for free.
 
 If you give the page to other readers (subagents), give them pre-cut tiles, tell them
 to use only their file-reading tool, and never tell a reader what you think the page

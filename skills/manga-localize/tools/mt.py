@@ -22,6 +22,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mtlib import balloons, doctor, erase, lama, letter, masks, model, read, style, surface, verify, view  # noqa: E402
+from mtlib import judge  # noqa: E402
 
 
 def main() -> None:
@@ -213,13 +214,19 @@ def main() -> None:
     s.add_argument("--json")
     s.set_defaults(fn=verify.cmd_sfxstyle)
 
-    s = sub.add_parser("secondread", help="a second reader from another model family lists the page's lettering; compared with your inventory")
+    s = sub.add_parser("secondread", help="a second reader from another model family lists the page's lettering; compared with your inventory. "
+                       "With --translation it checks the English against the Japanese instead",
+                       epilog=judge.HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     s.add_argument("image"); s.add_argument("--out", required=True, help="JSON of what the second reader found")
     s.add_argument("--inventory", action="append", help="your inventory.json / job.json / regions.json: pieces it does not cover are printed")
     s.add_argument("--model", default=os.environ.get("MT_READ_MODEL", "gpt-6.1-sol"))
     s.add_argument("--scale", type=float, default=1.6); s.add_argument("--min-overlap", type=float, default=0.15)
     s.add_argument("--timeout", type=int, default=300)
-    s.set_defaults(fn=read.cmd_secondread)
+    s.add_argument("--translation", action="store_true", help="check the translation: the reader is shown the SOURCE page and each line's Japanese and "
+                   "English from --inventory, and may report only " + ", ".join(judge.CATEGORIES) + " (a paid call; see below)")
+    s.add_argument("--glossary", help="--translation: the series glossary (default: glossary.json beside the inventory or one folder up)")
+    s.add_argument("--reuse", action="store_true", help="--translation: read the saved reply again instead of calling the model (free)")
+    s.set_defaults(fn=lambda a: judge.cmd_translation(a) if a.translation else read.cmd_secondread(a))
 
     s = sub.add_parser("readback", help="does each finished English effect read in English order: the second reader boxes its letters, the order is judged by position")
     s.add_argument("image", help="the finished page"); s.add_argument("--out", required=True, help="JSON of what was read and the verdicts")
