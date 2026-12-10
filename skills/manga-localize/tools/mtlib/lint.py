@@ -139,17 +139,17 @@ def rows(job: dict, inventory=None) -> list[dict]:
         forced = [str(x) for x in r["lines"]] if isinstance(r.get("lines"), list) and r["lines"] else None
         out.append({"id": r["id"], "lines": forced or text.split("\n"), "forced": bool(forced) or "\n" in text,
                     "short": str(r.get("text_short") or ""), "ja": str(r.get("ja") or i.get("ja") or ""),
-                    "prose": prose, "typeset": True})
+                    "prose": prose, "typeset": True, "en": text})
     for key in ("sfx", "effects"):
         for e in job.get(key) or []:
             if isinstance(e, dict) and "id" in e and e["id"] not in seen and str(e.get("text") or e.get("en") or "").strip():
                 seen.add(e["id"])
                 out.append({"id": e["id"], "lines": str(e.get("text") or e.get("en")).split("\n"), "forced": False, "short": "",
-                            "ja": str(e.get("ja") or ""), "prose": False, "typeset": False})
+                            "ja": str(e.get("ja") or ""), "prose": False, "typeset": False, "en": str(e.get("text") or e.get("en"))})
     for rid, i in inv.items():
         if rid not in seen and str(i["text"]).strip():
             out.append({"id": rid, "lines": str(i["text"]).split("\n"), "forced": "\n" in str(i["text"]), "short": "",
-                        "ja": str(i["ja"]), "prose": not _is_effect(i["key"], i["kind"]), "typeset": False})
+                        "ja": str(i["ja"]), "prose": not _is_effect(i["key"], i["kind"]), "typeset": False, "en": str(i["text"])})
     return out
 
 
@@ -475,6 +475,39 @@ def text_findings(job: dict, inventory=None, glossary=None, dash: str | None = N
     return out
 
 
+# ---------------------------------------------------------------------------------------------------- for the reviewer
+
+# what the review tool calls each kind of problem (review.py KINDS); anything not listed is "wording"
+REVIEW_KIND = {"lone-punct-line": "placement", "name-split": "placement", "text-overlap": "placement", "crosses-outline": "placement",
+               "tight-leading": "placement", "squeezed": "size", "size-spread": "size", "low-contrast": "style"}
+
+
+def review_flags(findings: list[dict], regs: list[dict]) -> list[dict]:
+    """The findings as the review tool takes a page's check findings: {kind, by, region, say, replace?}, to become
+    proposed notes that a person confirms or dismisses. The certain corrections on one line are ONE flag carrying the
+    corrected line, which the viewer re-sets for free on confirm. `en` is the line the finding was made on, so the
+    review tool can tell a finding that a later rewording has overtaken."""
+    by = {r["id"]: r for r in regs}
+    out: list[dict] = []
+    merged: dict = {}
+    for f in findings:
+        r = by.get(f.get("region"), {})
+        say = ("question, " if f["level"] == "question" else "") + f"{f['code']}: {f['reason']}"
+        known = {"en": r["en"]} if "en" in r else {}
+        if f.get("replace"):
+            if f["region"] in merged:
+                merged[f["region"]]["say"] += "; " + say
+            else:
+                merged[f["region"]] = {"kind": "wording", "by": "lint", "region": f["region"], "say": say, "replace": f["replace"], **known}
+                out.append(merged[f["region"]])
+        else:
+            out.append({"kind": REVIEW_KIND.get(f["code"], "wording") if r.get("typeset", True) else "effect", "by": "lint",
+                        "region": f.get("region"), "say": say, **known})
+    # a doubled space in a line the typesetter breaks itself changes nothing on the page: not worth a person's look
+    squeeze = lambda s: " ".join(str(s).split())            # noqa: E731
+    return [x for x in out if not (x.get("replace") and not by[x["region"]]["forced"] and squeeze(x["replace"]) == squeeze(x.get("en", "")))]
+
+
 # ---------------------------------------------------------------------------------------------------- the command
 
 def print_findings(findings: list[dict]) -> None:
@@ -508,7 +541,8 @@ def cmd_lint(a) -> None:
     if not gl_path:
         skipped["name-split"] = "no glossary: give the series glossary with --glossary"
     findings = text_findings(job, inventory, glossary, a.dash, known, suggest)
-    n_lines = len(rows(job, inventory))
+    regs = rows(job, inventory)
+    n_lines = len(regs)
     measured = ""
     if a.page:
         # the finished lettering: where the set blocks ended up, from the typesetter's report and the page
@@ -543,6 +577,6 @@ def cmd_lint(a) -> None:
           + ("" if a.page else "\n      the finished lettering was not measured: add --page final.png"))
     if a.json:
         write_json({"job": os.path.abspath(a.job), "page": os.path.abspath(a.page) if a.page else None, "lines": n_lines, "errors": errors, "questions": questions, "skipped": skipped,
-                    "findings": findings}, a.json)
+                    "findings": findings, "flags": review_flags(findings, regs)}, a.json)
     if errors:
         raise SystemExit(1)

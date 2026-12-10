@@ -402,7 +402,8 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    `text_short`, other breaks, a smaller size, `"fill": "auto"` or a thin outline; never a
    box behind the text. Sound effects lie over art on purpose and are measured for
    `squeezed` only. The limits are starting values tried on drawn pages: a finding is
-   something to look at, like a `check` blob.
+   something to look at, like a `check` blob. Leave the last run's `work/lint.json` in
+   place: the review tool turns what it still lists into questions for the reviewer.
 3. Zoom every region yourself at 3–4×. Do not judge at 1×.
 4. **Second read of the finished page.** `mt secondread final.png --out
    work/secondread-final.json` lists only non-English lettering still showing. Crop
