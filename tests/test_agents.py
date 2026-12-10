@@ -46,6 +46,7 @@ def test_pi_wrapper_resumes_a_job_cut_off_by_a_full_context_window(tmp_path):
     assert r.returncode == 0, r.stderr
     calls = (g / "calls.txt").read_text().splitlines()
     assert len(calls) == 2 and "--continue" in calls[1] and "--model some-model" in calls[0]
+    assert "page folders" in calls[1] and "repeat paid calls" in calls[1] and "skim" not in calls[1]
     assert (g / "p001" / "final.png").exists() and "context window full: resume 1" in r.stderr
     assert "message_update" not in (g / "agent.jsonl").read_text()
 
@@ -79,3 +80,5 @@ def test_pi_wrapper_does_not_resume_a_skim_that_has_left_its_carry_in(tmp_path):
     r = subprocess.run(["sh", os.path.join(AGENTS, "pi-agent.sh")], cwd=d, env=env, capture_output=True, text=True, timeout=60)
     calls = (d / "calls.txt").read_text().splitlines()
     assert len(calls) == 2 and "--continue" in calls[1] and "context window full: resume 1" in r.stderr, r.stderr
+    # and it is told about the skim it is resuming: a skim folder has no page folders
+    assert "page folders" not in calls[1] and "carry-in.md" in calls[1] and "carry on with the skim" in calls[1], calls[1]

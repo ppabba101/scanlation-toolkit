@@ -30,6 +30,13 @@ unfinished() {
   done
   return 1
 }
+# What a resumed agent is told to look at to see how far it got: the page folders of a group, or what a skim has
+# written so far in its own folder.
+if ls -d p[0-9]*/ >/dev/null 2>&1; then
+  sofar="Look at the files in the page folders to see what is already done (do not redo finished steps or repeat paid calls whose results are on disk), then carry on with the job in brief.txt from where you stopped."
+else
+  sofar="Look at what you have already written in this folder (carry-in.md, proposals.json) to see how far the skim got, then carry on with the skim in brief.txt from where you stopped, without reading again pages you have already noted."
+fi
 lines() { wc -l < agent.jsonl | tr -d ' '; }
 # A resume that adds nothing to the log (pi itself failed to start) must not be read as the same failure again.
 resume() { n0=$(lines); { $PI --continue -p "$1" </dev/null; echo "pi exit $?" >&2; } | quiet >> agent.jsonl; [ "$(lines)" -gt "$n0" ]; }
@@ -40,7 +47,7 @@ while :; do
     resume "Your last request was cut off by an API rate limit or a network failure. Carry on with the job from where you stopped." || { echo "the resume produced nothing: giving up" >&2; break; }
   elif [ $c -lt 4 ] && unfinished && "$PY" "$HERE/pi_log.py" cutoff agent.jsonl; then
     c=$((c + 1)); echo "context window full: resume $c" >&2
-    resume "Your last reply was cut off because this conversation had filled the model's context window. The earlier part has now been summarized for you. Look at the files in the page folders to see what is already done (do not redo finished steps or repeat paid calls whose results are on disk), then carry on with the job in brief.txt from where you stopped." || { echo "the resume produced nothing: giving up" >&2; break; }
+    resume "Your last reply was cut off because this conversation had filled the model's context window. The earlier part has now been summarized for you. $sofar" || { echo "the resume produced nothing: giving up" >&2; break; }
   else
     break
   fi
