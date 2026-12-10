@@ -134,6 +134,13 @@ python tools/pack.py selftest
   stored grey by the lossy settings; "lossless" keeps every pixel as it was.
 - An archive is checked after writing (page count, every entry read back) and only then moved into
   place; a damaged page stops it with the page's name.
+- What a reader app is told: `--translator` (readers show it beside each chapter; say there that a
+  machine translated the pages and whether a person reviewed them), `--language`, `--tags`,
+  `--summary`, `--count`, `--web`, `--date`, `--notes`. A tag with no value is left out.
+  `--provenance FILE` stores a JSON record of how the pages were made as `provenance.json`;
+  `--source-type compositeWithTrainedAlgorithmicMedia` writes that IPTC source type into each
+  re-encoded page's XMP (not into pages kept byte for byte by `--preset original`). The runner
+  sets all of these from `[pack]` in `run.toml`: see `docs/library.md`.
 
 ## Not yet run
 

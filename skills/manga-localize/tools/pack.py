@@ -2,7 +2,7 @@
 """pack — turn page folders and comic archives into archives of a chosen format and size.
 
   pack.py make SOURCE... [--format cbz] [--out FILE | --out-dir DIR] [--preset NAME | --target-mb N] [options]
-  pack.py info SOURCE...            what is inside: container, pages, image kinds, dimensions, megabytes
+  pack.py info SOURCE...            what is inside: container, pages, image kinds, dimensions, megabytes, labels
   pack.py selftest                  builds synthetic pages and exercises every path below
 
 SOURCE is a folder of pages or an archive (zip/cbz, rar/cbr, 7z/cb7, tar/cbt; told apart by content, not by
@@ -34,10 +34,20 @@ entry read back), and only then moved into place. An existing output is left alo
 in the source is carried over; otherwise one is written from --series/--volume/--number/--title, or from a name of
 the form "Series v01 c001 - Title".
 
+WHAT A READER APP SEES  ComicInfo.xml also takes --translator (readers show it beside each chapter: the place to say
+a machine translated the pages and whether a person reviewed them), --language, --tags, --summary, --count, --web,
+--date and --notes. A tag is written only when its value is given. --manga writes Manga=YesAndRightToLeft.
+  --provenance FILE   a JSON record of how the pages were made, stored as provenance.json beside ComicInfo.xml (a
+                      provenance.json or ComicInfo.xml already in the source is carried over)
+  --source-type NAME  an IPTC digital source type written into each re-encoded page's XMP, e.g.
+                      compositeWithTrainedAlgorithmicMedia ("edited using generative AI"). A page whose bytes are
+                      kept as they are (--preset original) cannot take it; a mark already in a page is kept.
+
 Needs Pillow. Uploads nothing.
 """
 import argparse
 import ctypes
+import datetime
 import hashlib
 import io
 import json
@@ -51,7 +61,7 @@ import tarfile
 import tempfile
 import zipfile
 from concurrent.futures import ProcessPoolExecutor
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 
 from PIL import Image, ImageChops, ImageOps
 
@@ -68,6 +78,8 @@ PRESETS = {
 }
 LADDER = [(0, 95), (0, 90), (0, 85), (0, 80), (2400, 85), (2400, 78), (2000, 82), (2000, 75), (1800, 75), (1600, 75),
           (1600, 65), (1400, 65), (1200, 60), (1000, 55), (1000, 45), (800, 45), (800, 35)]      # (max height, quality)
+SOURCE_TYPES = "http://cv.iptc.org/newscodes/digitalsourcetype/"
+INFO_TAGS = ("translator", "language", "tags", "summary", "count", "web", "date", "notes")
 NAME_FORM = re.compile(r"^(?P<series>.+?) v(?P<volume>\d+) c(?P<number>\d+(?:\.\d+)?)(?: - (?P<title>.+))?$")
 
 
@@ -141,10 +153,10 @@ def _walk(folder):
 
 
 def load(src: str, tmp: str):
-    """-> (pages [(name, path)], comicinfo bytes or None, ignored [names], kind)"""
+    """-> (pages [(name, path)], comicinfo bytes or None, ignored [names], kind, provenance bytes or None)"""
     if not os.path.exists(src):
         raise PackError(f"no such source: {src}")
-    info = None
+    info = prov = None
     ignored = []
     if os.path.isdir(src):
         kind, entries = "folder", _walk(src)
@@ -164,6 +176,9 @@ def load(src: str, tmp: str):
                     dst = os.path.join(x, f"{i:06d}{os.path.splitext(m.filename)[1].lower()[:6]}")
                     if os.path.basename(m.filename).lower() == "comicinfo.xml":
                         info = z.read(m)
+                        continue
+                    if m.filename.lower() == "provenance.json":
+                        prov = z.read(m)
                         continue
                     if junk(m.filename) or os.path.splitext(m.filename)[1].lower() not in IMG_EXT:
                         ignored.append(m.filename)
@@ -199,6 +214,9 @@ def load(src: str, tmp: str):
         if os.path.basename(rel).lower() == "comicinfo.xml" and info is None:
             with open(full, "rb") as f:
                 info = f.read()
+        elif rel.lower() == "provenance.json" and prov is None:
+            with open(full, "rb") as f:
+                prov = f.read()
         elif junk(rel) or os.path.splitext(rel)[1].lower() not in IMG_EXT:
             if not (kind == "zip" and rel in ignored):
                 ignored.append(rel)
@@ -207,42 +225,73 @@ def load(src: str, tmp: str):
     pages.sort(key=lambda p: natural(p[0]))
     if not pages:
         raise PackError(f"no page images in {src}")
-    return pages, info, [n for n in ignored if not junk(n)], kind
+    return pages, info, [n for n in ignored if not junk(n)], kind, prov
 
 
 # ------------------------------------------------------------------------------------------------ one page
 
+def plain(im):
+    """A loaded page as 8-bit grey or RGB, upright, on white: the pixels every codec here is given."""
+    im = ImageOps.exif_transpose(im)
+    if im.mode in ("I;16", "I;16B", "I;16L", "I", "F"):
+        im = im.convert("I").point(lambda v: v * (1 / 256)).convert("L")
+    elif im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
+        rgba = im.convert("RGBA")
+        flat = Image.new("RGB", rgba.size, "white")
+        flat.paste(rgba, mask=rgba.getchannel("A"))
+        im = flat
+    elif im.mode == "1":
+        im = im.convert("L")
+    elif im.mode not in ("L", "RGB"):
+        im = im.convert("RGB")
+    return im
+
+
+def spread(im):
+    """How far apart an RGB page's channels are at their worst: 0 for a page with no colour in it."""
+    r, g, b = im.split()
+    return max(ImageChops.difference(r, g).getextrema()[1], ImageChops.difference(g, b).getextrema()[1])
+
+
+def xmp_packet(name):
+    """The smallest XMP packet that states an IPTC digital source type (the vocabulary 'made with AI' labels use)."""
+    return ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n<x:xmpmeta xmlns:x="adobe:ns:meta/">\n'
+            ' <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'
+            '  <rdf:Description rdf:about="" xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"\n'
+            f'   Iptc4xmpExt:DigitalSourceType="{SOURCE_TYPES}{name}"/>\n'
+            ' </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end="w"?>').encode("utf-8")
+
+
+def source_type(im):
+    """The digital source type an opened image's own XMP states, or None. Read from the file, not from a record."""
+    x = im.info.get("xmp") or im.info.get("XML:com.adobe.xmp") or b""
+    m = re.search(re.escape(SOURCE_TYPES) + r"([A-Za-z]+)", x.decode("utf-8", "replace") if isinstance(x, bytes) else str(x))
+    return m.group(1) if m else None
+
+
 def encode(job):
-    """-> (index, output path, None) or (index, None, error). Runs in a worker process."""
+    """-> (index, output path, None, source type the page carries) or (index, None, error, None). In a worker process."""
     i, name, src, stem, s = job
     try:
         materialize()
         if s["codec"] == "keep":
             with Image.open(src) as im:
+                had = source_type(im)
                 im.verify()
             dst = stem + (os.path.splitext(src)[1].lower() or ".png")
             shutil.copyfile(src, dst)
-            return i, dst, None
+            return i, dst, None, had
         with Image.open(src) as im:
             im.load()
-            im = ImageOps.exif_transpose(im)
-            if im.mode in ("I;16", "I;16B", "I;16L", "I", "F"):
-                im = im.convert("I").point(lambda v: v * (1 / 256)).convert("L")
-            elif im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
-                rgba = im.convert("RGBA")
-                flat = Image.new("RGB", rgba.size, "white")
-                flat.paste(rgba, mask=rgba.getchannel("A"))
-                im = flat
-            elif im.mode == "1":
-                im = im.convert("L")
-            elif im.mode not in ("L", "RGB"):
-                im = im.convert("RGB")
+            had = source_type(im)
+            mark = s.get("mark") or had                  # a mark the page already carries survives a re-encode
+            meta = {"xmp": xmp_packet(mark)} if mark else {}
+            im = plain(im)
             exact = s["codec"] == "webpll" or (s["codec"] == "png" and not s.get("colors"))      # lossless: change no pixel
             if im.mode == "RGB" and s.get("gray", "auto") == "auto" and s["codec"] != "webpll":
                 # a page with no colour in it is stored grey: smaller, and a third of the work for a lossy codec. A
                 # faint tint (scanner, an earlier JPEG) counts as none, except when the output has to be exact.
-                r, g, b = im.split()
-                if max(ImageChops.difference(r, g).getextrema()[1], ImageChops.difference(g, b).getextrema()[1]) <= (0 if exact else 24):
+                if spread(im) <= (0 if exact else 24):
                     im = im.convert("L")
             k = min(1.0, (s["max_h"] / im.height) if s.get("max_h") else 1.0, (s["max_w"] / im.width) if s.get("max_w") else 1.0)
             if k < 1.0:
@@ -253,34 +302,40 @@ def encode(job):
                 if s.get("colors"):
                     im = im.quantize(colors=int(s["colors"]), dither=Image.Dither.NONE)
                 dst = stem + ".png"
-                im.save(dst, "PNG", optimize=True)
+                if mark:                                 # Pillow's PNG writer takes XMP as a text chunk, not as xmp=
+                    from PIL.PngImagePlugin import PngInfo
+                    meta = {"pnginfo": PngInfo()}
+                    meta["pnginfo"].add_itxt("XML:com.adobe.xmp", xmp_packet(mark).decode("utf-8"))
+                im.save(dst, "PNG", optimize=True, **meta)
             elif c == "jpeg":
                 dst = stem + ".jpg"
                 extra = {"subsampling": 0 if q >= 90 else 2} if im.mode == "RGB" else {}
-                im.save(dst, "JPEG", quality=q, optimize=True, progressive=True, **extra)
+                im.save(dst, "JPEG", quality=q, optimize=True, progressive=True, **extra, **meta)
             elif c in ("webp", "webpll"):
                 if max(im.size) > 16383:
                     raise PackError("too large for WebP (16383 px a side): use --image jpeg or png, or --max-height")
                 dst = stem + ".webp"
                 if c == "webpll":
-                    im.save(dst, "WEBP", lossless=True, quality=70, method=4)       # here quality is effort, not loss
+                    im.save(dst, "WEBP", lossless=True, quality=70, method=4, **meta)   # here quality is effort, not loss
                 else:
-                    im.save(dst, "WEBP", quality=q, method=4)
+                    im.save(dst, "WEBP", quality=q, method=4, **meta)
             elif c == "avif":
                 dst = stem + ".avif"
-                im.save(dst, "AVIF", quality=q, speed=6)
+                im.save(dst, "AVIF", quality=q, speed=6, **meta)
             else:
                 raise PackError(f"unknown image codec {c}")
         # Flat line art can be smaller as the PNG it already is than as a JPEG. A page that was not resized and came
-        # out no smaller keeps its own bytes: re-encoding never makes an archive bigger.
+        # out no smaller keeps its own bytes: re-encoding never makes an archive bigger. (Not when a source-type mark
+        # was asked for and the page's own bytes lack it: the mark is in the re-encoded file only.)
         ext = os.path.splitext(src)[1].lower()
-        if not resized and ext in (".png", ".jpg", ".jpeg", ".webp", ".avif", ".gif") and os.path.getsize(dst) >= os.path.getsize(src):
+        if not resized and ext in (".png", ".jpg", ".jpeg", ".webp", ".avif", ".gif") and os.path.getsize(dst) >= os.path.getsize(src) \
+                and mark == had:
             os.remove(dst)
             dst = stem + ext
             shutil.copyfile(src, dst)
-        return i, dst, None
+        return i, dst, None, mark
     except Exception as e:  # noqa: BLE001
-        return i, None, f"page {name}: {type(e).__name__}: {e}"
+        return i, None, f"page {name}: {type(e).__name__}: {e}", None
 
 
 def encode_all(pages, s, stage, pool, only=None, keep_names=False):
@@ -298,10 +353,11 @@ def encode_all(pages, s, stage, pool, only=None, keep_names=False):
             used.add(stem.lower())
         jobs.append((i, name, src, os.path.join(stage, stem), s))
     res = list(pool.map(encode, jobs, chunksize=1)) if pool else [encode(j) for j in jobs]
-    bad = [e for _, _, e in res if e]
+    bad = [e for _, _, e, _ in res if e]
     if bad:
         raise PackError("; ".join(bad[:3]) + (f" (and {len(bad) - 3} more)" if len(bad) > 3 else ""))
-    return [d for _, d, _ in sorted(res)]
+    res.sort(key=lambda r: r[0])
+    return [d for _, d, _, _ in res], [m for _, _, _, m in res]
 
 
 # ------------------------------------------------------------------------------------------------ containers
@@ -385,8 +441,14 @@ def check(kind, out, want):
 
 
 def comicinfo(meta, pages):
-    tags = [("Series", meta.get("series")), ("Volume", meta.get("volume")), ("Number", meta.get("number")), ("Title", meta.get("title")),
-            ("PageCount", pages), ("Manga", "YesAndRightToLeft" if meta.get("manga") else None)]
+    """ComicInfo.xml from what was given: a tag with no value is left out, never guessed. The tags are in the order
+    the schema lists them (it is a sequence); Translator and Tags are from its 2.1 draft."""
+    y, mo, d = [int(x) for x in meta["date"].split("-")] if meta.get("date") else (None, None, None)
+    tags = [("Title", meta.get("title")), ("Series", meta.get("series")), ("Number", meta.get("number")), ("Count", meta.get("count")),
+            ("Volume", meta.get("volume")), ("Summary", meta.get("summary")), ("Notes", meta.get("notes")),
+            ("Year", y), ("Month", mo), ("Day", d), ("Translator", meta.get("translator")),
+            ("Tags", meta.get("tags")), ("Web", meta.get("web")), ("PageCount", pages), ("LanguageISO", meta.get("language")),
+            ("Manga", "YesAndRightToLeft" if meta.get("manga") else None)]
     body = "".join(f"  <{k}>{escape(str(v))}</{k}>\n" for k, v in tags if v not in (None, ""))
     return ('<?xml version="1.0" encoding="utf-8"?>\n<ComicInfo xmlns:xsd="http://www.w3.org/2001/XMLSchema" '
             'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n' + body + "</ComicInfo>\n").encode()
@@ -456,11 +518,24 @@ def make_one(src, out, a, pool):
     kind = CONTAINER[a.format]
     lossy = a.image or "webp"
     with tempfile.TemporaryDirectory(prefix="pack-") as tmp:
-        pages, info, ignored, src_kind = load(src, tmp)
+        pages, info, ignored, src_kind, prov = load(src, tmp)
         n = len(pages)
-        meta = {k: getattr(a, k) for k in ("series", "volume", "number", "title")}
+        meta = {k: getattr(a, k) for k in ("series", "volume", "number", "title") + INFO_TAGS}
+        try:
+            if meta["date"]:
+                meta["date"] = datetime.date.fromisoformat(meta["date"]).isoformat()
+        except ValueError:
+            raise PackError(f"--date {meta['date']} is not a date: write it as YYYY-MM-DD") from None
         if any(meta.values()) or a.manga:
             info = None
+        if a.provenance:
+            try:
+                with open(a.provenance, "rb") as f:
+                    prov = f.read()
+                if not isinstance(json.loads(prov), dict):
+                    raise ValueError("not a JSON object")
+            except (OSError, ValueError) as e:
+                raise PackError(f"--provenance {a.provenance}: {e}; it must be a file holding one JSON object") from None
         m = NAME_FORM.match(os.path.splitext(os.path.basename(src.rstrip("/")))[0])
         for k in ("series", "volume", "number", "title"):
             if not meta[k] and m and m.group(k):
@@ -472,16 +547,17 @@ def make_one(src, out, a, pool):
 
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         part = os.path.join(os.path.dirname(os.path.abspath(out)), f".{os.path.basename(out)}.part.{os.getpid()}.{a.format}")
-        tries = [0]
+        tries, marks = [0], []
 
         def build(s, tag):
             tries[0] += 1
             stage = os.path.join(tmp, f"stage-{tag}-{tries[0]}")
-            files = encode_all(pages, s, stage, pool, keep_names=a.keep_names)
-            if extra is not None:
-                with open(os.path.join(stage, "ComicInfo.xml"), "wb") as f:
-                    f.write(extra)
-                files = files + [os.path.join(stage, "ComicInfo.xml")]
+            files, marks[:] = encode_all(pages, {**s, "mark": a.source_type}, stage, pool, keep_names=a.keep_names)
+            for name, data in (("ComicInfo.xml", extra), ("provenance.json", prov)):
+                if data is not None:
+                    with open(os.path.join(stage, name), "wb") as f:
+                        f.write(data)
+                    files = files + [os.path.join(stage, name)]
             if os.path.exists(part):
                 os.remove(part)
             write(kind, part, files, a.level)
@@ -502,8 +578,8 @@ def make_one(src, out, a, pool):
                     key = json.dumps(st_, sort_keys=True)
                     if key not in cache:
                         st = os.path.join(tmp, f"est-{len(cache)}")
-                        fs = encode_all(pages, st_, st, pool, only=set(sample))
-                        cache[key] = sum(os.path.getsize(f) for f in fs) / len(sample) * n * 1.02 + (len(extra) if extra else 0) + 200 * n
+                        fs, _ = encode_all(pages, {**st_, "mark": a.source_type}, st, pool, only=set(sample))
+                        cache[key] = sum(os.path.getsize(f) for f in fs) / len(sample) * n * 1.02 + len(extra or b"") + len(prov or b"") + 200 * n
                         shutil.rmtree(st, ignore_errors=True)
                     return cache[key]
 
@@ -550,7 +626,8 @@ def make_one(src, out, a, pool):
                     os.remove(p)
     src_mb = (sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(src) for f in fs) if os.path.isdir(src) else os.path.getsize(src)) / 1e6
     return {"source": src, "out": out, "pages": n, "source_mb": round(src_mb, 2), "mb": round(size / 1e6, 2), "format": a.format,
-            "images": describe(s), "settings": s, "ignored": ignored, "source_kind": src_kind}
+            "images": describe(s), "settings": s, "ignored": ignored, "source_kind": src_kind, "provenance": prov is not None,
+            "marked": sum(1 for m in marks if m), "source_type": sorted({m for m in marks if m})}
 
 
 def cmd_make(a):
@@ -561,6 +638,8 @@ def cmd_make(a):
         sys.exit("--out names one archive; several sources need --out-dir")
     if a.preset and a.target_mb:
         sys.exit("--preset and --target-mb are two ways of choosing the size: give one")
+    if a.source_type and not re.fullmatch(r"[A-Za-z]+", a.source_type):
+        sys.exit(f"--source-type takes an IPTC digital source type code such as compositeWithTrainedAlgorithmicMedia, not {a.source_type!r}")
     pool = ProcessPoolExecutor(max_workers=a.jobs) if a.jobs > 1 else None
     done, failed = [], []
     try:
@@ -577,7 +656,11 @@ def cmd_make(a):
                 r = make_one(src, out, a, pool)
                 done.append(r)
                 print(f"{os.path.basename(out)}: {r['pages']} pages, {r['source_mb']:.1f} MB -> {r['mb']:.1f} MB ({r['images']}; {a.format})"
-                      + (f"; {len(r['ignored'])} non-page file(s) left out" if r["ignored"] else ""))
+                      + (f"; {len(r['ignored'])} non-page file(s) left out" if r["ignored"] else "")
+                      + (f"; source type {'/'.join(r['source_type'])} in {r['marked']} of {r['pages']} pages" if a.source_type or r["marked"] else ""))
+                if a.source_type and r["marked"] < r["pages"]:
+                    print(f"  {r['pages'] - r['marked']} page(s) kept their own bytes and carry no source-type mark: it is written only "
+                          "into pages that are re-encoded (any --preset but original)")
             except PackError as e:
                 failed.append({"source": src, "error": str(e)})
                 print(f"{os.path.basename(src)}: FAILED: {e}", file=sys.stderr)
@@ -595,17 +678,33 @@ def cmd_info(a):
     for src in a.source:
         try:
             with tempfile.TemporaryDirectory(prefix="pack-") as tmp:
-                pages, info, ignored, kind = load(src, tmp)
-                kinds, sizes = {}, []
+                pages, info, ignored, kind, prov = load(src, tmp)
+                kinds, sizes, marks = {}, [], {}
                 for _, p in pages:
                     with Image.open(p) as im:
                         kinds[f"{im.format} {im.mode}"] = kinds.get(f"{im.format} {im.mode}", 0) + 1
                         sizes.append(im.size)
+                        m = source_type(im)
+                        if m:
+                            marks[m] = marks.get(m, 0) + 1
                 mb = (sum(os.path.getsize(p) for _, p in pages) if kind == "folder" else os.path.getsize(src)) / 1e6
                 ws, hs = [w for w, _ in sizes], [h for _, h in sizes]
                 print(f"{os.path.basename(src.rstrip('/'))}: {kind}, {len(pages)} pages, {mb:.1f} MB ({mb / len(pages):.2f} MB a page); "
                       + ", ".join(f"{v} {k}" for k, v in sorted(kinds.items())) + f"; {min(ws)}-{max(ws)} x {min(hs)}-{max(hs)} px"
                       + ("; ComicInfo.xml" if info else "") + (f"; {len(ignored)} other file(s)" if ignored else ""))
+                for tag in ("Translator", "LanguageISO", "Tags") if info else ():
+                    m = re.search(rf"<{tag}>(.*?)</{tag}>", info.decode("utf-8", "replace"), re.S)
+                    if m:
+                        print(f"  {tag}: {unescape(m.group(1))}")
+                for m, c in sorted(marks.items()):
+                    print(f"  source type {m}: in {c} of {len(pages)} pages")
+                if prov:
+                    try:
+                        rv = (json.loads(prov).get("review") or {})
+                        print("  provenance.json" + (f": {rv['approved_by_a_person']} of {rv['pages']} pages approved by a person when packed"
+                                                     if "approved_by_a_person" in rv and "pages" in rv else ""))
+                    except (ValueError, AttributeError):
+                        print("  provenance.json: not readable as a JSON object")
         except PackError as e:
             bad += 1
             print(f"{os.path.basename(src)}: {e}", file=sys.stderr)
@@ -763,6 +862,20 @@ def cmd_selftest(_a):
             expect(sorted(z.namelist(), key=natural) == [f"p{i}.png" for i in range(1, 14)], f"--keep-names: {z.namelist()}")
         r = subprocess.run([py, here, "info", cbz, src], capture_output=True, text=True)
         expect(r.returncode == 0 and "13 pages" in r.stdout and "folder" in r.stdout, f"info: {r.stdout} {r.stderr}")
+
+        rec = os.path.join(t, "record.json")                  # what a reader app sees, the record and the mark
+        json.dump({"review": {"pages": 13, "approved_by_a_person": 2}}, open(rec, "w"))
+        lab = os.path.join(o, "labelled.cbz")
+        r, _ = pack(src, "--out", lab, "--preset", "lossless", "--manga", "--translator", "machine translation (not reviewed by a person)",
+                    "--language", "en", "--tags", "machine translated", "--count", "40", "--date", "2026-01-02", "--provenance", rec,
+                    "--source-type", "compositeWithTrainedAlgorithmicMedia")
+        with zipfile.ZipFile(lab) as z:
+            ci = z.read("ComicInfo.xml").decode()
+            order = [ci.index(f"<{k}>") for k in ("Title", "Series", "Number", "Count", "Volume", "Year", "Month", "Day", "Translator", "Tags", "PageCount", "LanguageISO", "Manga")]
+            expect(order == sorted(order) and "<Manga>YesAndRightToLeft</Manga>" in ci and "<Summary>" not in ci and "<Web>" not in ci, f"ComicInfo tags, in schema order, unset ones left out: {ci}")
+            expect(json.loads(z.read("provenance.json"))["review"]["pages"] == 13, "the provenance record is in the archive")
+            expect(all(source_type(Image.open(io.BytesIO(z.read(n)))) == "compositeWithTrainedAlgorithmicMedia" for n in z.namelist() if n.endswith(".webp")), "every page carries the source type")
+        expect(r["done"][0]["marked"] == 13, f"marked pages counted: {r['done'][0]['marked']}")
     print(f"selftest passed: {ok[0]} checks")
 
 
@@ -790,6 +903,16 @@ def main():
     m.add_argument("--number")
     m.add_argument("--title")
     m.add_argument("--manga", action="store_true", help="mark the archive right-to-left in ComicInfo.xml")
+    m.add_argument("--translator", help='ComicInfo Translator, shown by readers beside each chapter, e.g. "machine translation (not reviewed by a person)"')
+    m.add_argument("--language", help="ComicInfo LanguageISO of the lettered pages, e.g. en")
+    m.add_argument("--tags", help="ComicInfo Tags, separated by commas")
+    m.add_argument("--summary")
+    m.add_argument("--count", type=int, help="ComicInfo Count: how many chapters (or volumes) the finished series has")
+    m.add_argument("--web", help="ComicInfo Web: an address for the work")
+    m.add_argument("--date", help="ComicInfo Year/Month/Day, as YYYY-MM-DD")
+    m.add_argument("--notes")
+    m.add_argument("--provenance", metavar="FILE", help="a JSON record of how the pages were made, stored as provenance.json")
+    m.add_argument("--source-type", metavar="NAME", help="IPTC digital source type for each re-encoded page's XMP, e.g. compositeWithTrainedAlgorithmicMedia")
     m.add_argument("--no-comicinfo", action="store_true")
     m.add_argument("--jobs", type=int, default=4)
     m.add_argument("--force", action="store_true")
