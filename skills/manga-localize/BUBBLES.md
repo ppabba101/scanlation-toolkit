@@ -89,16 +89,22 @@ scope: leave them as they are. Run the tools from the page folder.
      readable size, unsqueezed. Where one line would be undersized (the typesetter
      prints UNDERSIZED), break it ONCE at a syllable boundary with a hyphen: a
      four-syllable name in a tall narrow balloon is set as two lines, `"lines":
-     ["TAKA-", "HASHI"]`. It is never squeezed (`"scale_x": 1` holds it at full width)
+     ["TAKA-", "HASHI"]`. It is never squeezed
      and never delivered undersized.
    - a `JOINED BALLOON` line under the table: two balloons drawn touching, open where
      they meet, are one piece of paper, and each region's interior ran into the other
      lobe. The tool cut the shape at its neck, gave each region its own lobe and marked
      them `"joined_with"` in `job.json`. Look at the cut in `views/balloons.png` (a
-     magenta line across the neck). The typesetter sizes each lobe by itself: when two
-     lobes carrying parallel lines come out at different sizes, give the larger one a
-     `"max_size"` equal to the smaller one's size and re-run. (Tried on drawn test
-     pages only.)
+     magenta line across the neck). The typesetter sets the lobes at ONE size: each is
+     fitted alone at full width, the smallest of those sizes is the balloon's, and the
+     others are broken again for it; type is narrowed in none of them, or in all alike.
+     It keeps each block a wider margin from the cut than from the outline
+     (`"cut_margin"` px on a region changes it), and its line reads "centred on its
+     lobe (joined with b2), sized with b2". Do not level the sizes by hand with
+     `"max_size"`. Lobes are sized together only when they are the same lettering (the
+     same style and face, source characters within about 15%); a small aside joined to
+     a shout keeps its own size, and the line then names no "sized with". (Tried on
+     drawn test pages only.)
    - "in ONE balloon with …, no neck between them": the list gave one balloon two
      regions. Make it one region holding the whole line; if the balloon really does
      hold two separate lines, leave it, each has the part nearest its own lettering;

@@ -525,8 +525,10 @@ def test_a_style_the_typesetter_cannot_find_is_an_error_not_a_default_face(tmp_p
     assert r.returncode == 0, r.stdout + r.stderr
     got = json.load(open(page / "out.png.letter.json"))
     assert [x["font"] for x in got["regions"]] == ["ComicNeue-BoldItalic.ttf", "ComicNeue-Regular.ttf"]
-    assert got["style_sheets"] == [{"path": os.path.join("..", "styles.json"), "sha256": digest}]      # which sheet, and which version of it
-    assert "style sheet: " + os.path.join("..", "styles.json") in r.stdout
+    # which sheet, and which version of it: a file name, which of the two places, and a digest; never a path
+    assert got["style_sheets"] == [{"file": "styles.json", "where": "one folder up", "sha256": digest}]
+    assert f"style sheet: styles.json (one folder up, sha256 {digest[:12]})" in r.stdout
+    assert str(tmp_path) not in json.dumps(got["style_sheets"]) and ".." not in json.dumps(got["style_sheets"])
     # the same page folder somewhere its sheet is not
     copy = tmp_path / "elsewhere" / "p001"
     shutil.copytree(page, copy, ignore=shutil.ignore_patterns("out.png*"))
@@ -542,7 +544,7 @@ def test_a_style_the_typesetter_cannot_find_is_an_error_not_a_default_face(tmp_p
     assert r.returncode == 0, r.stderr
     shutil.copy(tmp_path / "ch1" / "styles.json", copy / "styles.json")       # the sheet beside the job is found as well
     r = mt(copy, "letter", "page.png", "--job", "job.json", "--out", "out.png")
-    assert r.returncode == 0 and json.load(open(copy / "out.png.letter.json"))["style_sheets"] == [{"path": "styles.json", "sha256": digest}]
+    assert r.returncode == 0 and json.load(open(copy / "out.png.letter.json"))["style_sheets"] == [{"file": "styles.json", "where": "beside the job", "sha256": digest}]
 
 
 def test_a_style_sheet_that_cannot_be_read_is_named_and_one_in_the_job_needs_no_file(tmp_path):
@@ -559,3 +561,131 @@ def test_a_style_sheet_that_cannot_be_read_is_named_and_one_in_the_job_needs_no_
     assert r.returncode == 0, r.stderr
     got = json.load(open(page / "out.png.letter.json"))
     assert got["style_sheets"] == [] and got["regions"][0]["font"] == "ComicNeue-BoldItalic.ttf"
+
+
+# ------------------------------------------------------------------------------------------------ hyphenation
+
+def test_a_word_is_broken_only_where_both_parts_can_be_said():
+    """A real page came back with BAT- / TLEFIELD: a doubled consonant was split wherever it stood. No English
+    syllable begins TL, so that is not a break; the word breaks at BATTLE-FIELD or not at all."""
+    from mtlib import letter
+    def breaks(w):
+        return [w[:i] + "-" + w[i:] for i in letter.hyphen_points(w)]
+    assert breaks("BATTLEFIELD") == ["BATTLE-FIELD"] and breaks("battlefields") == ["battle-fields"]
+    for w, never in (("SETTLEMENT", "SET-TLEMENT"), ("BOTTLENECK", "BOT-TLENECK"), ("MIDDLEMAN", "MID-DLEMAN"), ("PUZZLEMENT", "PUZ-ZLEMENT"),
+                     ("LITTLEST", "LIT-TLEST"), ("LITTLEST", "LITTL-EST"), ("WRESTLING", "WRESTL-ING"), ("SOMETHING", "SOMETH-ING"),
+                     ("EVERYTHING", "EVERYTH-ING"), ("STEPPING", "STEPP-ING"), ("IMPOSSIBLE", "IMPOSS-IBLE"), ("DANGEROUS", "DANGE-ROUS"),
+                     ("DIFFERENT", "DIFFE-RENT"), ("ANSWERED", "ANSWE-RED"), ("LAUGHING", "LAU-GHING"), ("PASSING", "PAS-SING"),
+                     ("KNUCKLES", "KNUC-KLES"), ("PLAYGROUND", "PLAYG-ROUND")):
+        assert never not in breaks(w), (w, breaks(w))
+    for w, first in (("SETTLEMENT", "SETTLE-MENT"), ("STEPPING", "STEP-PING"), ("SOMETHING", "SOME-THING"), ("TROUBLE", "TROU-BLE"),
+                     ("CASTLES", "CAS-TLES"), ("PASSING", "PASS-ING"), ("FALLING", "FALL-ING"), ("SWORDSMEN", "SWORDS-MEN"),
+                     ("IMPOSSIBLE", "IMPOS-SIBLE"), ("TOMORROW", "TOMOR-ROW"), ("UNDERSTOOD", "UNDER-STOOD"), ("PLAYGROUND", "PLAY-GROUND")):
+        assert breaks(w)[:1] == [first], (w, breaks(w))             # the breaks that were right are still offered first
+    onsets = letter._ONSETS
+    for w in ("BATTLEFIELD INCONTROVERTIBLE UNBELIEVABLE GENTLEMEN COUNTRYSIDE EXPLANATION SURRENDER COMMANDER DISAPPEARED "
+              "HAPPENED SUDDENLY WONDERFUL TERRIBLE MOUNTAIN STRANGER HAMBURGER RIDICULOUS ABSOLUTELY BEAUTIFUL REMEMBER").split():
+        for i in letter.hyphen_points(w):
+            head = w[i:]
+            k = next(n for n, ch in enumerate(head) if ch in "AEIOU" or (ch == "Y" and n))
+            assert not head[:k] or head[:k] in onsets, (w, w[:i] + "-" + w[i:])
+
+
+def test_the_page_is_never_set_with_a_break_no_one_would_say(tmp_path):
+    """The word in a balloon too narrow for it whole: set as BATTLE- / FIELD, and reported as hyphenated."""
+    Image.new("RGB", (300, 400), "white").save(tmp_path / "page.png")
+    job(tmp_path, [{"id": "a", "text": "The battlefield", "font": "ComicNeue-Bold.ttf", "max_size": 30, "min_size": 26,
+                    "shape": {"box": [20, 20, 170, 220]}}])
+    r = mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    assert r.returncode == 0, r.stdout + r.stderr
+    row = json.load(open(tmp_path / "out.png.letter.json"))["regions"][0]
+    assert row["status"] == "set" and row["hyphenated"], row
+    assert "BATTLE-" in row["lines"] and "FIELD" in row["lines"] and not any(x.startswith("TLE") for x in row["lines"]), row["lines"]
+
+
+def test_the_letters_layer_is_written_into_a_folder_that_does_not_exist_yet(tmp_path):
+    """`--layer-out work/letters.png` with no work/ folder crashed after the page had been written."""
+    job(tmp_path, [{"id": "a", "text": "All right", "font": "ComicNeue-Bold.ttf", "shape": {"box": [20, 20, 380, 140]}}])
+    r = mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out/final.png", "--layer-out", "work/deep/letters.png",
+           "--report", "reports/r.json", "--debug", "dbg/d.png")
+    assert r.returncode == 0, r.stdout + r.stderr
+    for made in ("out/final.png", "work/deep/letters.png", "reports/r.json", "dbg/d.png"):
+        assert (tmp_path / made).exists(), made
+    assert Image.open(tmp_path / "work/deep/letters.png").mode == "RGBA"
+
+
+# ------------------------------------------------------------------------------------------------ undersized
+
+def tall_space(d, w, h, glyph, text, n=None, **more):
+    """A tall narrow space w x h whose source lettering was one column of `glyph` px characters; the English is
+    lettered into it. Returns (what letter printed, the region's row of the report)."""
+    W, H = w + 120, h + 80
+    src = np.full((H, W, 3), 255, np.uint8)
+    x0 = (W - glyph) // 2
+    for i in range(n or max(1, int((h - 20) // (glyph * 1.25)))):
+        y = 50 + int(i * glyph * 1.25)
+        src[y:y + glyph, x0:x0 + glyph] = 0
+    Image.fromarray(src).save(d / "source.png")
+    Image.fromarray(((src[..., 0] < 128) * 255).astype(np.uint8)).save(d / "glyph.png")
+    Image.new("RGB", (W, H), "white").save(d / "clean.png")
+    json.dump({"source": "source.png", "defaults": {"font": "ComicNeue-Bold.ttf", "min_size": 7, "margin": 5},
+               "regions": [{"id": "n", "text": text, "like": "glyph.png", "shape": {"box": [60, 40, 60 + w, 40 + h]}, **more}]},
+              open(d / "job.json", "w"))
+    r = mt(d, "letter", "clean.png", "--job", "job.json", "--out", "final.png")
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout, json.load(open(d / "final.png.letter.json"))["regions"][0]
+
+
+@pytest.mark.parametrize("w, h, glyph", [(152, 517, 76), (163, 663, 104)])
+def test_a_line_as_large_as_its_space_allows_is_not_called_undersized(tmp_path, w, h, glyph):
+    """Three short words in a tall narrow balloon, each already alone on its line, came out at about half the
+    size of the source characters and were marked UNDERSIZED, do not deliver. Nothing sets them larger: no word
+    is long enough to break. An agent told the page is not finished can only thrash, or reword away from the
+    meaning. The size against the source is still recorded; the verdict is kept for when there is a remedy."""
+    out, row = tall_space(tmp_path, w, h, glyph, "Stop right there!")
+    assert row["lines"] == ["STOP", "RIGHT", "THERE!"] and row["size"] < 0.65 * glyph and row["scale_x"] == 0.9, row
+    assert row["small_for_source"] is True and row["undersized"] is False and row["remedy"] is None
+    assert "UNDERSIZED" not in out and "Do NOT" not in out, out
+    assert "small for its source" in out and "as large as this space" in out and "Deliver it" in out, out
+    assert row["src_glyph"] == pytest.approx(glyph, abs=3) and row["shape_wh"] == [w + 1, h + 1]      # the old figures, as fields
+    # the same three lines given by hand are the same case: the typesetter's own breaks are no larger
+    out2, row2 = tall_space(tmp_path, w, h, glyph, "Stop right there!", lines=["Stop", "right", "there!"])
+    assert row2["size"] == row["size"] and row2["undersized"] is False and "UNDERSIZED" not in out2
+
+
+def test_undersized_is_said_only_with_the_setting_that_is_larger(tmp_path):
+    """A nine-letter name forced onto one line of a 128 px space whose source characters were 42 px: breaking
+    it once is clearly larger, so this is the real case, and the warning names the break and its size."""
+    out, one = tall_space(tmp_path, 128, 330, 42, "TAKAHASHI", lines=["TAKAHASHI"])
+    assert one["undersized"] is True and one["small_for_source"] is True
+    fix = one["remedy"]
+    assert fix["lines"] == ["TAKA-", "HASHI"] and fix["hyphenated"] and fix["size"] >= 1.12 * one["size"], fix
+    assert "UNDERSIZED" in out and f"breaking it once as TAKA- / HASHI sets at {fix['size']:g}px" in out, out
+    # The remedy itself, unsqueezed, is a hair under the old line (0.65 of the source's 42 px is 27.3): it is as
+    # large as the space allows, so it is not undersized, and the warning that sent the agent here is gone.
+    out, two = tall_space(tmp_path, 128, 330, 42, "TAKAHASHI", lines=["TAKA-", "HASHI"], scale_x=1, margin=9)
+    assert two["scale_x"] == 1.0 and two["size"] == 27.0 and two["src_glyph"] == 42.0, two                 # 27.0 against 27.3
+    assert two["small_for_source"] is True and two["undersized"] is False and "UNDERSIZED" not in out and "Deliver it" in out
+    # left to the typesetter, the name is broken the same way with no "lines" at all
+    out, free = tall_space(tmp_path, 128, 330, 42, "TAKAHASHI")
+    assert free["lines"] == ["TAKA-", "HASHI"] and free["undersized"] is False and "UNDERSIZED" not in out
+    # breaks given by hand that waste the space are undersized too, and the larger breaks are named
+    out, bad = tall_space(tmp_path, 152, 517, 76, "Stop right there!", lines=["Stop right there!"])
+    assert bad["undersized"] is True and bad["remedy"]["lines"] == ["STOP", "RIGHT", "THERE!"] and not bad["remedy"]["hyphenated"]
+    assert "set as STOP / RIGHT / THERE!, it sets at" in out, out
+
+
+def test_the_report_states_the_width_the_pitch_and_the_ink_as_fields(tmp_path):
+    """The runner and lint read the horizontal scale out of the words "condensed to N% width". It is a field,
+    `scale_x`, with the line pitch and the box of the drawn ink beside it."""
+    _, row = tall_space(tmp_path, 128, 330, 42, "TAKAHASHI", lines=["TAKA-", "HASHI"], scale_x=0.75)
+    assert row["scale_x"] == 0.75 and "sx" not in row and "squeeze" not in row
+    assert row["line_pitch"] == pytest.approx(row["size"] * 1.12, abs=0.6)
+    x0, y0, x1, y1 = row["ink_bbox"]
+    out = np.array(Image.open(tmp_path / "final.png").convert("L")) < 128
+    ys, xs = np.nonzero(out)
+    assert abs(xs.min() - x0) <= 1 and abs(xs.max() + 1 - x1) <= 1 and abs(ys.min() - y0) <= 1 and abs(ys.max() + 1 - y1) <= 1
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rig"))
+    from mtlib import lintlayout
+    assert lintlayout.squeeze_of({"scale_x": 0.75, "like": "condensed to 99% width"}, {}) == 0.75      # the field, not the words
+    assert lintlayout.squeeze_of({"like": "condensed to 85% width"}, {}) == 0.85                       # a report from before the field

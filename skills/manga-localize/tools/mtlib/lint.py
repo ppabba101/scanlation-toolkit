@@ -327,6 +327,15 @@ def _quote(s: str, n: int = 70) -> str:
     return s if len(s) <= n else s[:n - 3] + "..."
 
 
+def broken_once(lines: list[str], name: str) -> bool:
+    """Are these lines one word of the name, alone, broken once with a hyphen (HOSHI- / GAKI!)? That is what the
+    name rule prescribes where the name on one line would be undersized, so it is asked about, not refused."""
+    full = [ln for ln in lines if ln.strip()]
+    words = [w for w in (re.sub(r"[^A-Za-z0-9]", "", w).upper() for ln in full for w in ln.split()) if w]
+    parts = [w for w in (re.sub(r"[^A-Za-z0-9]", "", w).upper() for w in re.split(r"[\s-]+", name)) if w]
+    return len(full) == 2 and full[0].rstrip().endswith("-") and len(words) == 2 and words[0] + words[1] in parts
+
+
 def _split_name(lines: list[str], names: list[str]) -> list[tuple[str, bool]]:
     """Names broken by a line break: [(name, True when it was broken with a hyphen)]."""
     out = []
@@ -354,8 +363,8 @@ def text_findings(job: dict, inventory=None, glossary=None, dash: str | None = N
     names, gl_words = glossary_names(glossary)
     out: list[dict] = []
 
-    def add(r, code, text, reason, fix=False):
-        out.append({"code": code, "level": "question" if code in QUESTIONS else "error", "region": r["id"], "text": _quote(text),
+    def add(r, code, text, reason, fix=False, level=None):
+        out.append({"code": code, "level": level or ("question" if code in QUESTIONS else "error"), "region": r["id"], "text": _quote(text),
                     "reason": reason, "_fix": fix, "_row": r})
 
     prose = [r for r in regs if r["prose"]]
@@ -437,8 +446,15 @@ def text_findings(job: dict, inventory=None, glossary=None, dash: str | None = N
                         + ("above" if i else "below"), bool(i))
                     break
             for name, hyphen in dict(_split_name(lines, names)).items():
-                add(r, "name-split", "\n".join(lines), (f"the forced breaks hyphenate the name {name}: a name is never broken, set it smaller on one line" if hyphen else
-                                                        f"a forced break falls inside the name {name}: keep the name on one line if it fits"))
+                if hyphen and broken_once(lines, name):
+                    # the remedy the name rule gives for a name that would be undersized on one line: a question
+                    add(r, "name-split", "\n".join(lines), f"the name {name} is broken once with a hyphen: right where on one line it would be "
+                        f"undersized (the typesetter prints UNDERSIZED for the one-line setting); where one line sets at a readable size, keep it on one",
+                        level="question")
+                else:
+                    add(r, "name-split", "\n".join(lines), (f"the forced breaks hyphenate the name {name} inside a longer line: a name is broken only when it "
+                                                            f"stands alone and one line would be undersized, and then once; re-break so the name is whole" if hyphen else
+                                                            f"a forced break falls inside the name {name}: keep the name on one line if it fits"))
         if known:
             bad_words = misspelled("\n".join(lines), known, gl_words)
             for w in bad_words[:4]:

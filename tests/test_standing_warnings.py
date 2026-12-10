@@ -18,8 +18,7 @@ import run as rig  # noqa: E402
 RULE = ("A person's name or a one-word shout goes on ONE line where it fits there at a readable size, unsqueezed. "
         "Where one line would be undersized (the typesetter prints UNDERSIZED), break it ONCE at a syllable boundary "
         "with a hyphen: a four-syllable name in a tall narrow balloon is set as two lines, "
-        "`\"lines\": [\"TAKA-\", \"HASHI\"]`. It is never squeezed (`\"scale_x\": 1` holds it at full width) and never "
-        "delivered undersized.")
+        "`\"lines\": [\"TAKA-\", \"HASHI\"]`. It is never squeezed and never delivered undersized.")
 
 
 def words(path):
@@ -36,6 +35,9 @@ def test_the_name_rule_is_the_same_sentence_wherever_an_agent_reads_it():
                  os.path.join(SKILL, "prompts", "agent-brief-bubbles.md")):
         text = words(path)
         assert RULE in text, path
+        # The rule used to tell the agent to hold a name at full width with "scale_x": 1, because a name broken by
+        # hand was still narrowed to 75%. The typesetter now stops at 90% of its own accord, so the clause is gone.
+        assert "holds it at full width" not in text, path
     for top in ("rig", "skills", "docs"):                          # and nowhere is the old rule still given
         for folder, _, names in os.walk(os.path.join(ROOT, top)):
             for name in names:
@@ -133,10 +135,15 @@ def test_the_typesetters_own_report_of_an_undersized_name_is_flagged(tmp_path):
     run = a_run(tmp_path)
     flags = run.page_flags(str(tmp_path))
     assert len(flags) == 1 and flags[0]["region"] == "n" and flags[0]["kind"] == "size", flags
-    assert "(UNDERSIZED) and squeezed to 75% of its width" in flags[0]["say"], flags
-    name_page(tmp_path, ["TAKA-", "HASHI"])                        # broken once, but the typesetter still condensed it
-    assert [f["say"] for f in run.page_flags(str(tmp_path))] == ["squeezed to 75% of its width"]
-    name_page(tmp_path, ["TAKA-", "HASHI"], scale_x=1)             # as the rule gives it
+    assert "(UNDERSIZED)" in flags[0]["say"] and "squeezed" not in flags[0]["say"], flags
+    # The typesetter narrows type to 90% of its width at most on its own, and that is not put to the reviewer:
+    # broken once, the name is no longer undersized and nothing is left standing.
+    _, row = name_page(tmp_path, ["TAKA-", "HASHI"])
+    assert row["scale_x"] >= 0.9 and run.page_flags(str(tmp_path)) == [], row
+    # Under 90% only happens when the job asks for it on the region, and that does reach the reviewer.
+    _, row = name_page(tmp_path, ["TAKA-", "HASHI"], scale_x=0.75)
+    assert row["scale_x"] == 0.75 and [f["say"] for f in run.page_flags(str(tmp_path))] == ["squeezed to 75% of its width"]
+    name_page(tmp_path, ["TAKA-", "HASHI"], scale_x=1)             # held at full width
     assert run.page_flags(str(tmp_path)) == []
 
 

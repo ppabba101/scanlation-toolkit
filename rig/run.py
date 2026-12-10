@@ -498,7 +498,7 @@ class Run:
             if small is None:
                 small = bool(size and glyph and not r.get("rotated")
                              and (size < 0.5 * glyph or (sh > 2.2 * sw and size < 0.65 * glyph)))
-            sx = next((v for v in (num(r.get(k)) for k in ("squeeze", "sx", "scale_x")) if v), None)
+            sx = next((v for v in (num(r.get(k)) for k in ("scale_x", "squeeze", "sx")) if v), None)    # scale_x is the name the typesetter writes
             if sx is None:
                 m = re.search(r"condensed to (\d+(?:\.\d+)?)% width", str(r.get("like") or ""))
                 sx = float(m.group(1)) if m else None

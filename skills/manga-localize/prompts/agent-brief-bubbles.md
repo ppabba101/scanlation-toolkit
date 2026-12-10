@@ -39,7 +39,7 @@ What dialogue pages most often fail review for, so check each before reporting:
   size, unsqueezed. Where one line would be undersized (the typesetter prints
   UNDERSIZED), break it ONCE at a syllable boundary with a hyphen: a four-syllable name
   in a tall narrow balloon is set as two lines, `"lines": ["TAKA-", "HASHI"]`. It is
-  never squeezed (`"scale_x": 1` holds it at full width) and never delivered
+  never squeezed and never delivered
   undersized.
 - text off-centre in its balloon
 - bold or handwritten source text set in the plain face, or speech set in a serif face:

@@ -113,8 +113,15 @@ def test_a_forced_break_inside_a_glossary_name_is_reported():
           "terms": [{"ja": "z", "en": "Student Council"}]}
     got = find({"regions": [region("b1", "x", lines=["IT WAS TESSA", "MARLOW AGAIN"])]}, glossary=gl)
     assert codes(got) == ["name-split"] and "Tessa Marlow" in got[0]["reason"]
+    # A name alone, broken once with a hyphen, is what the name rule prescribes where one line would be undersized:
+    # it is asked about, not refused. (It used to be an error telling the agent to set the name smaller on one line.)
     got = find({"regions": [region("b1", "x", lines=["HOSHI-", "GAKI!"])]}, glossary=gl)
-    assert codes(got) == ["name-split"] and "hyphenate" in got[0]["reason"]
+    assert codes(got) == ["name-split"] and got[0]["level"] == "question" and "broken once" in got[0]["reason"]
+    assert "smaller on one line" not in got[0]["reason"] and "UNDERSIZED" in got[0]["reason"]
+    # hyphenated inside a longer line it is still an error
+    got = find({"regions": [region("b1", "x", lines=["HELLO HOSHI-", "GAKI, HOW ARE", "YOU TODAY?"])]}, glossary=gl)
+    assert [(f["code"], f["level"]) for f in got if f["code"] == "name-split"] == [("name-split", "error")], got
+    assert "stands alone" in got[0]["reason"]
     ok = [["HOSHIGAKI-", "SAN IS LATE"], ["TESSA MARLOW", "IS LATE"], ["THE STUDENT", "COUNCIL MET"], ["TESSA", "IS HERE"]]
     for lines in ok:
         assert find({"regions": [region("b1", "x", lines=lines)]}, glossary=gl) == [], lines
@@ -249,7 +256,7 @@ def test_the_command_lists_findings_writes_them_and_fails_only_on_a_line_to_corr
 def test_the_command_finds_the_inventory_and_the_glossary_where_a_run_keeps_them(tmp_path):
     page = tmp_path / "group" / "p001"
     page.mkdir(parents=True)
-    (page / "job.json").write_text(json.dumps({"regions": [region("b1", "x", lines=["HOSHI-", "GAKI!"]), region("b2", "ZAAA !?")]}))
+    (page / "job.json").write_text(json.dumps({"regions": [region("b1", "x", lines=["HELLO HOSHI-", "GAKI, HOW ARE", "YOU TODAY?"]), region("b2", "ZAAA !?")]}))
     (page / "inventory.json").write_text(json.dumps({"regions": [{"id": "b2", "kind": "drawn", "box": [0, 0, 9, 9]}]}))
     (tmp_path / "group" / "glossary.json").write_text(json.dumps({"characters": [{"ja": "x", "en": "Hoshigaki"}]}))
     r = mt(page, "lint", "job.json", "--no-spell")
