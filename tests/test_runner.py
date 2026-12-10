@@ -272,6 +272,30 @@ def test_the_paid_calls_of_an_attempt_that_was_set_aside_are_still_counted(tmp_p
     assert statuspage.snapshot(r, r.queue())["paid_calls"] == 4
 
 
+def test_status_counts_the_paid_calls_of_failed_groups_as_the_status_page_does(tmp_path, capsys):
+    """`status` added up the calls of done groups only, while the status page and the cap count every call made."""
+    import statuspage
+    root = make_run(tmp_path, chapters=(("ch1", 1), ("ch2", 1)))
+    q = queue(root)
+    now = int(time.time())
+    q[0].update(status="done", started=now - 120, ended=now, paid_calls=2)
+    q[1].update(status="failed", started=now - 60, ended=now, paid_calls=3, why="ended without finishing",
+                earlier_paid=[{"ended": now - 600, "calls": 1}])
+    json.dump(q, open(root / "queue.json", "w"))
+    r = rig.Run(str(root))
+    capsys.readouterr()
+    r.status()
+    assert "paid calls: 6 (3.0 a page), 1 of them by attempts that were set aside" in capsys.readouterr().out
+    assert statuspage.snapshot(r, r.queue())["paid_calls"] == 6 == r.paid_calls(r.queue(), 0)
+    q[0].update(status="todo")                                       # failed groups only: they made their calls all the same
+    for k in ("started", "ended", "paid_calls"):
+        q[0].pop(k)
+    json.dump(q, open(root / "queue.json", "w"))
+    r.status()
+    assert "paid calls: 4, 1 of them by attempts that were set aside" in capsys.readouterr().out
+    assert statuspage.snapshot(r, r.queue())["paid_calls"] == 4
+
+
 def test_a_group_requeued_while_the_run_goes_on_cannot_be_used_to_pass_the_cap(tmp_path):
     agent = PAID_AGENT + '''case "$PWD" in *ch1-02) echo '["ch1-01"]' > "$RIG_RUN/requeue.json";; esac\n'''
     root = make_run(tmp_path, agent=agent, chapters=(("ch1", 3),), group_pages=1, workers=1, max_paid_calls=3)

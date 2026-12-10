@@ -944,13 +944,13 @@ class Run:
         got = sum(len(g["pages"]) - len(g.get("missing", [])) for g in done + fail)
         print(f"groups: {len(done)} done, {len(runn)} running, {len(fail)} failed, {len(todo)} to do   |   pages finished: {got} of {sum(len(g['pages']) for g in q)}")
         earlier = sum(self.earlier_paid(g) for g in q)             # by attempts since put back in the queue: made all the same
+        calls = self.paid_calls(q, 0)                               # every call made, failed groups' too, as the cap and the status page count them
+        aside = (", all by attempts that were set aside" if earlier == calls else f", {earlier} of them by attempts that were set aside") if earlier else ""
         if done:
             mins = sorted((g["ended"] - g["started"]) / 60 for g in done)
-            calls = sum(g.get("paid_calls", 0) for g in done) + earlier
-            print(f"minutes a group: median {mins[len(mins) // 2]:.0f}, longest {mins[-1]:.0f}   |   paid calls: {calls} ({calls / max(1, got):.1f} a page)"
-                  + (f", {earlier} of them by attempts that were set aside" if earlier else ""))
-        elif earlier:
-            print(f"paid calls: {earlier}, all by attempts that were set aside")
+            print(f"minutes a group: median {mins[len(mins) // 2]:.0f}, longest {mins[-1]:.0f}   |   paid calls: {calls} ({calls / max(1, got):.1f} a page)" + aside)
+        elif calls:
+            print(f"paid calls: {calls}" + aside)
         t = ledger.total(self.tokens_of(g) for g in done + fail + runn)
         if t:
             print(f"agent tokens: input {t['input']:,}, cached input {t['cache_read']:,}, output {t['output']:,}   |   breakdown: run.py cost")

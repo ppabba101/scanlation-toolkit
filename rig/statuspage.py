@@ -43,8 +43,7 @@ def snapshot(run, q, why=None, hold=None, live=False, now=None):
         "groups": {s: len(v) for s, v in by.items()},
         "pages": {"finished": sum(len(g["pages"]) - len(g.get("missing", [])) for g in filed), "total": sum(len(g["pages"]) for g in q)},
         "flagged_pages": sum(len(g.get("flags") or {}) for g in q),
-        "paid_calls": sum(g.get("paid_calls", 0) for g in filed) + sum(_lines(os.path.join(run.gdir(g), "image-calls.jsonl")) for g in by["running"])
-        + sum(run.earlier_paid(g) for g in q),                      # an attempt put back in the queue made its calls all the same
+        "paid_calls": run.paid_calls(q, 0),                         # every call made, as `run.py status` and the cap count them
         "paid_cap": int(run.cfg["run"]["max_paid_calls"]),
         "tokens": ledger.total(usages.values()),
         "tokens_unknown_groups": sum(1 for u in usages.values() if not (u or {}).get("models")),
