@@ -63,7 +63,7 @@ original problem back without any message, which is why the default errs low.
 
 ## Which pictures are fitted, and which are not
 
-Fitted: `grid`, `crop`, `sheet`, the `--preview` of `ink`, `flood`, `shape`, `hollowmask`, `balloons` and `quad`,
+Fitted: `grid`, `crop`, `sheet`, the sheets of `tiles`, the `--preview` of `ink`, `flood`, `shape`, `hollowmask`, `balloons` and `quad`,
 the numbered letters preview that `edit` writes beside its letters mask, and the zoomed view `sfxdescribe`
 saves.
 
@@ -77,8 +77,49 @@ line when its heat map is over the budget; look at such a picture through `mt cr
 Not affected: the pictures `secondread` and `readback` send to the reading model. Those go to a model endpoint
 with their own `--scale`, not to the agent's eyes.
 
+## Every region at once: `mt tiles`
+
+The last step of a page is to look at every region up close, and a person reviewing a page wants the same looks.
+One `crop` per region is one tool call and one picture each; a heavy page has dozens.
+
+```bash
+mt tiles source.png final.png --regions inventory.json --regions job.json --out views/tiles.png
+```
+
+cuts every region out of the source page and the finished page at the same box and lays the pairs out on numbered
+sheets: source on the left, result on the right (a wide region is shown source over result). Each tile carries its
+number, the region's id, the page-pixel box it shows and its scale. Each sheet fits the view budget, so a page with
+many regions gets several sheets, `tiles.png`, `tiles-2.png` and so on. The command prints an index:
+
+```
+    #  id      region box          shown (page px)     scale   sheet
+    1  b1      120,150,290,403     57,87,352,465       0.66x   views/tiles.png
+```
+
+`--json FILE` saves the same index with the place of each crop on its sheet, for a program that wants to link a
+tile back to its region.
+
+Regions come from the lists in an `inventory.json`, a `regions.json` or a `job.json`: every entry with an `id` and
+a box, or, for a job region, its shape. An entry with no box is listed as not shown.
+
+To look only at some regions: `--only b3,s1`, or `--failed work/check.json` with the file `mt check --json` wrote.
+With `--failed`, every region touching a flagged place is shown with that place outlined in red on the result, and
+a flagged place that lies in no listed region gets a tile of its own. The file from `mt diff --json` works the same
+way.
+
+How large a tile is: `--zoom` (default 2) is the enlargement on a page about 1170 pixels high, and proportionally
+less on a larger scan, so a sheet holds about the same number of regions whatever the resolution. `--tile` (default
+250) is the longest side of one crop on the sheet; a region too large for it is shown smaller, and the index marks
+it. `--pad` is how far past the region's box the tile reaches.
+
+**What it is not good for.** A tile is smaller than a 4x crop. It shows whether a region was lettered, where, how
+large and in what style, and it shows gross leftovers. A stroke tip left behind, a grey ghost, or a wrong letter in
+small type can be missed at tile size: those still need `mt crop` of that region at 3 to 4 times. Tiles are page
+content: keep them as private as the pages.
+
 ## What was tried
 
-The fitting, the printed lines and the size of the ruler numbers are covered by tests on drawn pages
-(`tests/test_views.py`). They were tried only on drawn test pages. Whether a given model reads the rulers
-better at this budget than at another has not been measured.
+The fitting, the printed lines, the size of the ruler numbers and the tile sheets are covered by tests on drawn
+pages (`tests/test_views.py`). They were tried only on drawn test pages. Whether a given model reads the rulers
+better at this budget than at another has not been measured, and neither has how many faults an agent finds from
+tile sheets compared with one crop per region.

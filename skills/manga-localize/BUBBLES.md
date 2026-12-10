@@ -68,7 +68,8 @@ scope: leave them as they are. Run the tools from the page folder.
    beside it, which is not one and can be deleted.
 
 4. **Check.** `mt sheet source.png final.png --scale 0.8 --out views/check.png` and
-   look. Then open `views/balloons.png` (red = what was painted out, magenta = the
+   look; `mt tiles source.png final.png --regions job.json --out views/tiles.png` shows
+   every balloon larger, source beside result, on numbered sheets. Then open `views/balloons.png` (red = what was painted out, magenta = the
    balloon found) only for flagged rows. Fixes:
    - text left behind at a balloon edge: tighten that box to the text, add `"cut": true`;
    - an outline painted red: the box takes in outline, tighten it;

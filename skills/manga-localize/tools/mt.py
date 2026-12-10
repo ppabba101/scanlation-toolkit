@@ -4,7 +4,7 @@
 All coordinates are source-page pixels. Boxes are x0,y0,x1,y1. Point lists are
 "x,y;x,y;...". Masks are page-size PNGs, white = selected.
 
-  look      grid, crop, sheet
+  look      grid, crop, sheet, tiles (every region, source beside result)
   select    ink, flood, hollowmask, shape, union
   clean     balloons, fill, whiten, deyellow, restore (LaMa), inpaint, paint, edit (image model)
   letter    letter, style, sfxdescribe, quad (lettering on a surface in perspective)
@@ -24,7 +24,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from mtlib import balloons, budget, doctor, erase, lama, letter, masks, model, read, style, surface, verify, view  # noqa: E402
+from mtlib import balloons, budget, doctor, erase, lama, letter, masks, model, read, style, surface, tiles, verify, view  # noqa: E402
 
 
 def main() -> None:
@@ -49,6 +49,23 @@ def main() -> None:
     s.add_argument("images", nargs="+"); s.add_argument("--box"); s.add_argument("--scale", type=float, default=1.0)
     s.add_argument("--tick", type=int, default=None); s.add_argument("--out", required=True)
     s.set_defaults(fn=view.cmd_sheet)
+
+    s = sub.add_parser("tiles", help="every region on numbered sheets, source beside result: the final check, and a reviewer's view",
+                       description=tiles.__doc__ + "\nExample:\n  mt tiles source.png final.png --regions inventory.json --out views/tiles.png\n"
+                                   "  mt tiles source.png final.png --regions inventory.json --failed work/check.json --out views/failed.png",
+                       formatter_class=argparse.RawDescriptionHelpFormatter)
+    s.add_argument("source", help="the source page"); s.add_argument("final", help="the finished page, at the page's own size")
+    s.add_argument("--regions", action="append", required=True,
+                   help="inventory.json, regions.json or job.json (repeatable): every entry with an id and a box, or a job region's shape")
+    s.add_argument("--only", help="lay out only these region ids, comma-separated: b3,s1")
+    s.add_argument("--failed", help="lay out only what this JSON flags: the file from `mt check --json` (or `mt diff --json`). "
+                                    "Regions touching a flagged place are shown with it outlined in red; a flagged place in no region gets a tile of its own")
+    s.add_argument("--pad", type=float, default=0.3, help="how far past a region's box its tile reaches, as a share of the box's mean side (the English may overhang the Japanese)")
+    s.add_argument("--tile", type=int, default=250, help="longest side of one crop on the sheet, in sheet px; smaller = more tiles a sheet")
+    s.add_argument("--zoom", type=float, default=2.0, help="enlargement of a region on a page 1170 px high; proportionally less on a larger scan")
+    s.add_argument("--out", required=True, help="the first sheet; further sheets are written beside it as NAME-2.png, NAME-3.png")
+    s.add_argument("--json", help="also save the index: tile number, id, box, area shown, scale, sheet, and where the two crops sit on the sheet")
+    s.set_defaults(fn=tiles.cmd_tiles)
 
     s = sub.add_parser("ink", help="numbered ink components inside a box -> mask")
     s.add_argument("image"); s.add_argument("--box", required=True)
@@ -265,7 +282,7 @@ def main() -> None:
     s.set_defaults(fn=verify.cmd_check)
 
     # Every command that writes a picture for looking at fits it to one budget (mtlib/budget.py) and says what it wrote.
-    for name in ("grid", "crop", "sheet", "ink", "flood", "hollowmask", "shape", "balloons", "edit", "quad", "sfxdescribe", "diff"):
+    for name in ("grid", "crop", "sheet", "ink", "flood", "hollowmask", "shape", "balloons", "edit", "quad", "sfxdescribe", "diff", "tiles"):
         sub.choices[name].add_argument(
             "--view-max", metavar="BUDGET",
             help=f"largest view this command may write: {budget.FORMS}. Default: {budget.ENV} in the environment, else "

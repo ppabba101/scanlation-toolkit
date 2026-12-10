@@ -239,3 +239,149 @@ def test_the_letters_preview_of_an_edit_fits_the_budget(tmp_path, monkeypatch, c
     comps = [{"id": 1, "kept": True, "cx": 300.0, "cy": 320.0}]
     model._letters_preview(crop, full, comps, (100, 200, 1000, 800), str(tmp_path / "p.png"))
     assert max(size(tmp_path / "p.png")) <= 400 and "REDUCED" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------------------------------------ tiles
+
+def tiles_page(d, n=6, w=900, h=1300, leave=None):
+    """A source page with n lettered regions and a finished page where each is replaced by a grey patch of its
+    own shade, so a tile's two halves can be told apart and matched to their region by measuring."""
+    src = np.full((h, w, 3), 255, np.uint8)
+    fin = src.copy()
+    regions = []
+    for i in range(n):
+        x, y = 60 + (i % 3) * 280, 80 + (i // 3) * 240
+        box = [x, y, x + 120, y + 150]
+        cv2.putText(src, "JA", (x + 20, y + 90), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (0, 0, 0), 4)
+        if i != leave:
+            fin[y + 30:y + 120, x + 10:x + 110] = 60 + 12 * i
+        else:
+            fin[y:y + 150, x:x + 120] = src[y:y + 150, x:x + 120]
+        regions.append({"id": f"b{i + 1}", "kind": "balloon", "box": box, "ja": "x", "text": f"LINE {i}"})
+    Image.fromarray(src).save(d / "source.png")
+    Image.fromarray(fin).save(d / "final.png")
+    return src, fin, regions
+
+
+def test_tiles_shows_every_region_source_beside_result_and_indexes_them(tmp_path):
+    src, fin, regions = tiles_page(tmp_path)
+    json.dump({"scene": ["P1: someone speaks"], "regions": regions[:4],
+               "effects": [dict(regions[4], id="s1"), dict(regions[5], id="s2"), {"id": "s3", "ja": "x", "text": "no box yet"}]},
+              open(tmp_path / "inventory.json", "w"))
+    r = mt(tmp_path, "tiles", "source.png", "final.png", "--regions", "inventory.json", "--out", "views/tiles.png", "--json", "views/tiles.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    idx = json.load(open(tmp_path / "views/tiles.json"))
+    assert [(t["n"], t["id"]) for t in idx["tiles"]] == [(1, "b1"), (2, "b2"), (3, "b3"), (4, "b4"), (5, "s1"), (6, "s2")]
+    assert idx["no_box"] == ["s3"] and "NOT shown: s3" in r.stdout
+    assert within_default(tmp_path / "views/tiles.png") and idx["sheets"] == ["views/tiles.png"]
+    sheet = np.asarray(Image.open(tmp_path / "views/tiles.png").convert("L")).astype(int)
+    for i, (t, reg) in enumerate(zip(idx["tiles"], regions)):
+        rx0, ry0, rx1, ry1 = t["result_at"]
+        assert abs(int(np.median(sheet[(ry0 + ry1) // 2 - 3:(ry0 + ry1) // 2 + 3, (rx0 + rx1) // 2 - 3:(rx0 + rx1) // 2 + 3])) - (60 + 12 * i)) <= 3, \
+            f"tile {t['n']} shows another region's result"
+        assert t["box"] == reg["box"] and ",".join(str(v) for v in reg["box"]) in r.stdout
+        sx0, sy0, sx1, sy1 = t["shown"]
+        assert sx0 <= reg["box"][0] and sy0 <= reg["box"][1] and sx1 >= reg["box"][2] and sy1 >= reg["box"][3], "the tile takes in its whole region"
+        for at, page in ((t["source_at"], src), (t["result_at"], fin)):
+            x0, y0, x1, y1 = at
+            want = cv2.resize(page[sy0:sy1, sx0:sx1, 0], (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA).astype(int)
+            got = sheet[y0 + 2:y1 - 2, x0 + 2:x1 - 2]
+            assert np.abs(got - want[2:-2, 2:-2]).mean() < 12, f"tile {t['n']} does not show {t['id']} of that page"
+
+
+def test_tiles_spreads_over_several_sheets_each_inside_the_budget(tmp_path):
+    _, _, regions = tiles_page(tmp_path, n=12)
+    json.dump(regions, open(tmp_path / "regions.json", "w"))
+    for stale in ("t-7.png", "t-notes.png"):
+        Image.new("RGB", (10, 10)).save(tmp_path / stale)
+    r = mt(tmp_path, "tiles", "source.png", "final.png", "--regions", "regions.json", "--out", "t.png", "--json", "t.json", env={budget.ENV: "700"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    idx = json.load(open(tmp_path / "t.json"))
+    assert len(idx["sheets"]) > 1 and idx["sheets"][:2] == ["t.png", "t-2.png"]
+    assert sorted(t["n"] for t in idx["tiles"]) == list(range(1, 13)), "every region is on some sheet, once"
+    for s in idx["sheets"]:
+        assert max(size(tmp_path / s)) <= 700, s
+    assert not os.path.exists(tmp_path / "t-7.png"), "a sheet from an earlier, longer run would be read as part of this one"
+    assert os.path.exists(tmp_path / "t-notes.png"), "only its own numbered sheets are removed"
+
+
+def test_tiles_only_and_failed_lay_out_the_named_regions(tmp_path):
+    _, _, regions = tiles_page(tmp_path)
+    json.dump({"regions": regions}, open(tmp_path / "inventory.json", "w"))
+    r = mt(tmp_path, "tiles", "source.png", "final.png", "--regions", "inventory.json", "--only", "b2,b5", "--out", "o.png", "--json", "o.json")
+    assert r.returncode == 0 and [t["id"] for t in json.load(open(tmp_path / "o.json"))["tiles"]] == ["b2", "b5"], r.stdout + r.stderr
+    assert "4 other listed region(s) not shown" in r.stdout
+    r = mt(tmp_path, "tiles", "source.png", "final.png", "--regions", "inventory.json", "--only", "b2,nope", "--out", "o.png")
+    assert r.returncode == 2 and "nope" in r.stderr and "b1" in r.stderr, r.stdout + r.stderr
+
+    # what `check --json` writes: a leftover inside b3, and lost art that lies in no region
+    b3 = regions[2]["box"]
+    json.dump({"ok": False, "residue_blobs": [{"bbox": [b3[0] + 30, b3[1] + 40, b3[0] + 60, b3[1] + 70], "px": 90}],
+               "lost_art_blobs": [{"bbox": [700, 1100, 730, 1130], "px": 40}], "continuity": [{"mask": "masks/b1.text.png"}]},
+              open(tmp_path / "check.json", "w"))
+    r = mt(tmp_path, "tiles", "source.png", "final.png", "--regions", "inventory.json", "--failed", "check.json", "--out", "f.png", "--json", "f.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = json.load(open(tmp_path / "f.json"))["tiles"]
+    assert [t["id"] for t in got] == ["b3", "lost_art-1"], "the flagged region, and the flagged place that is in no region"
+    assert got[0]["flags"] == [[b3[0] + 30, b3[1] + 40, b3[0] + 60, b3[1] + 70]] and "flagged at" in r.stdout
+    im = np.asarray(Image.open(tmp_path / "f.png").convert("RGB")).astype(int)
+    red = (im[..., 0] > 200) & (im[..., 1] < 70) & (im[..., 2] < 70)
+    x0, y0, x1, y1 = got[0]["result_at"]
+    assert red[y0:y1, x0:x1].sum() > 40, "the flagged place is outlined on the result"
+    x0, y0, x1, y1 = got[0]["source_at"]
+    assert red[y0:y1, x0:x1].sum() == 0
+
+    json.dump({"ok": True, "residue_px": 0}, open(tmp_path / "clean.json", "w"))
+    r = mt(tmp_path, "tiles", "source.png", "final.png", "--regions", "inventory.json", "--failed", "clean.json", "--out", "none.png")
+    assert r.returncode == 0 and "nothing to show" in r.stdout and not os.path.exists(tmp_path / "none.png")
+
+
+def test_tiles_reads_job_regions_by_their_shapes_and_shows_a_wide_region_source_over_result(tmp_path):
+    tiles_page(tmp_path)
+    m = np.zeros((1300, 900), np.uint8)
+    m[400:520, 100:300] = 255
+    os.makedirs(tmp_path / "masks")
+    Image.fromarray(m).save(tmp_path / "masks/b1.int.png")
+    json.dump({"regions": [{"id": "b1", "text": "A", "shape": {"mask": "masks/b1.int.png"}},
+                           {"id": "b2", "text": "B", "shape": {"poly": [[400, 100], [600, 100], [600, 300]]}},
+                           {"id": "b3", "text": "", "note": "left as drawn"}],
+               "sfx": [{"id": "s1", "text": "RUMBLE", "box": [40, 900, 860, 1000]}]}, open(tmp_path / "job.json", "w"))
+    r = mt(tmp_path, "tiles", "source.png", "final.png", "--regions", "job.json", "--out", "t.png", "--json", "t.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = {t["id"]: t for t in json.load(open(tmp_path / "t.json"))["tiles"]}
+    assert got["b1"]["box"] == [100, 400, 300, 520] and got["b2"]["box"] == [400, 100, 600, 300] and "b3" not in got
+    s = got["s1"]
+    assert s["result_at"][1] >= s["source_at"][3] and s["result_at"][0] == s["source_at"][0], "a wide region: result under source"
+    assert got["b1"]["result_at"][0] >= got["b1"]["source_at"][2], "otherwise: result to the right of source"
+
+
+def test_tiles_says_what_it_is_not_for_and_names_the_fix_when_it_cannot_run(tmp_path):
+    r = mt(tmp_path, "tiles", "-h")
+    assert "smaller than a 4x crop" in r.stdout and "Example" in r.stdout and "--failed" in r.stdout
+    tiles_page(tmp_path)
+    json.dump({"regions": [{"id": "b1", "text": "no box"}]}, open(tmp_path / "inv.json", "w"))
+    r = mt(tmp_path, "tiles", "source.png", "final.png", "--regions", "inv.json", "--out", "t.png")
+    assert r.returncode == 2 and "\"box\"" in r.stderr and not os.path.exists(tmp_path / "t.png"), r.stdout + r.stderr
+    r = mt(tmp_path, "tiles", "source.png", "final.png", "--regions", "missing.json", "--out", "t.png")
+    assert r.returncode == 2 and "no such region list" in r.stderr
+
+
+def test_tiles_failed_takes_the_file_check_really_writes(tmp_path):
+    """Not a hand-written stand-in: a page whose lettering was removed in one balloon and left in the other, run
+    through `check`, and its JSON handed to tiles."""
+    src = np.full((700, 900, 3), 255, np.uint8)
+    cv2.putText(src, "LEFT", (80, 200), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 0), 4)
+    cv2.putText(src, "GONE", (520, 500), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 0), 4)
+    glyph = cv2.dilate((src[..., 0] < 128).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    fin = src.copy()
+    fin[350:][glyph[350:]] = 255                                   # only the lower lettering was erased
+    Image.fromarray(src).save(tmp_path / "source.png")
+    Image.fromarray(fin).save(tmp_path / "final.png")
+    Image.fromarray(glyph.astype(np.uint8) * 255).save(tmp_path / "glyph.png")
+    json.dump({"regions": [{"id": "kept", "box": [70, 150, 230, 210]}, {"id": "done", "box": [510, 450, 680, 510]}]},
+              open(tmp_path / "inventory.json", "w"))
+    r = mt(tmp_path, "check", "--source", "source.png", "--final", "final.png", "--glyph", "glyph.png", "--json", "check.json")
+    assert r.returncode == 1, r.stdout + r.stderr
+    r = mt(tmp_path, "tiles", "source.png", "final.png", "--regions", "inventory.json", "--failed", "check.json", "--out", "f.png", "--json", "f.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert [t["id"] for t in json.load(open(tmp_path / "f.json"))["tiles"]] == ["kept"], r.stdout

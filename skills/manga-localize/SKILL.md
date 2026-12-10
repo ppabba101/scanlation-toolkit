@@ -72,6 +72,7 @@ by expanding a variable.
 | | command | what it is for |
 |---|---|---|
 | look | `grid`, `crop --box [--mask]`, `sheet a b [c]` | coordinates, zooms with rulers, side-by-sides |
+| | `tiles SRC FINAL --regions` | every region on numbered sheets, source beside result: the final check, and a reviewer's view |
 | select | `ink --box` | thresholds ink and **numbers the components**; keep/drop by id. `--min-stroke N` keeps brush strokes and drops thin lines; `--tips N` follows frayed stroke tips |
 | | `hollowmask --seed` | a hollow effect (white bodies in a dark outline), one seed point per body |
 | | `flood --seed`, `shape --like PAGE --poly/--rect/--ellipse/--brush` | a balloon interior or black burst; a mask drawn by hand, with `--add/--sub/--intersect/--erode/--dilate` |
@@ -94,7 +95,7 @@ by expanding a variable.
 
 **How large a view is.** A picture you open is not always the size it was written: a
 large image is reduced somewhere before a vision model receives it, and nothing says
-so. So every picture these tools write for looking at (`grid`, `crop`, `sheet`, each
+so. So every picture these tools write for looking at (`grid`, `crop`, `sheet`, `tiles`, each
 `--preview`) is fitted to a view budget first, and its rulers, ids and numbers are drawn
 afterwards, at full size. Each command prints what it wrote, for example `view 890x1292
 px at 0.424x the page (1 view px = 2.36 page px)`, and a `REDUCED` line when the budget
@@ -377,8 +378,19 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    dark under a hollow effect. Look at every sizeable blob it lists beside the source
    at 2x: a fragment of old lettering is fixed by
    the one-restore rule; art that carries on, or the outline of your own new effect, is
-   noted in one line of the report.
-3. Zoom every region yourself at 3–4×. Do not judge at 1×.
+   noted in one line of the report. `mt tiles source.png final.png --regions
+   inventory.json --failed work/check.json --out views/failed.png` lays out everything it
+   flagged in one picture, each place outlined in red on the result, including places
+   that lie in no region you listed.
+3. Look at every region. `mt tiles source.png final.png --regions inventory.json
+   --regions job.json --out views/tiles.png` puts each one on numbered sheets, source
+   beside result, and prints an index: tile number, region id, its box, the area shown
+   and the scale. Open every sheet it names. For each tile: is the Japanese gone, is the
+   English there, in the right place, about the size of what it replaces, spelled as in
+   the job? A region the index lists with no box was not shown: give it a box. A tile
+   is for finding, and it is smaller than a 4x crop: then `crop` at 3–4× every effect,
+   every tile the index marks as shown smaller, any small type, and anything that looked
+   doubtful. Do not judge fine residue or letterforms from a tile, or from any view at 1×.
 4. **Second read of the finished page.** `mt secondread final.png --out
    work/secondread-final.json` lists only non-English lettering still showing. Crop
    every piece it lists at 3x beside the source; a leftover is masked and replaced, and
@@ -395,13 +407,16 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    the first letter at the left end or the top. `not confirmed` is weaker: the reader
    misreads small letters, so spell that effect back yourself from a 2x crop.
 6. **The first pass is never the finished page.** Before reporting, look at the whole
-   page at 1× beside the source, then each panel row at 2×, and write down what a
+   page beside the source (`sheet`: it prints the scale it could give, and two whole
+   pages in one picture are always reduced, so this look is for layout), then each
+   panel row at 2× (`sheet --box`), and write down what a
    reader would see: leftover Japanese, ghosts of erased text, mush, tiny text, text
    touching an effect, see-through letters, repeats that do not match, misspellings.
    Fix, look again, and stop only when the list is empty or what is left is beyond
    the tools; then say exactly what is left and where.
 
-If you give the page to other readers (subagents), give them pre-cut tiles, tell them
+If you give the page to other readers (subagents), give them pre-cut tiles (the sheets
+from `mt tiles`, or crops), tell them
 to use only their file-reading tool, and never tell a reader what you think the page
 says. Report what you checked and what you did not; a page with a known flaw is
 delivered with the flaw named.
