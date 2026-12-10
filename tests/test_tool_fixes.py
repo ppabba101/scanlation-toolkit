@@ -152,11 +152,13 @@ def test_blank_text_is_skipped_not_a_crash(tmp_path):
 def test_a_width_given_in_the_job_is_the_width_the_fit_is_measured_at(tmp_path):
     """`scale_x` was applied after fitting at full width: a line that fits only when narrowed came out NOT LETTERED."""
     words = "INCONTROVERTIBLE"
-    job(tmp_path, [{"id": "a", "text": words, "shape": {"box": [100, 20, 300, 280]}, "min_size": 30, "max_size": 30, "scale_x": 0.55}])
+    FACE = "ComicNeue-Bold.ttf"                                      # a bundled face by name: the "dialogue" role picks up whatever
+                                                                    # comic face the machine has installed, and widths differ
+    job(tmp_path, [{"id": "a", "text": words, "font": FACE, "shape": {"box": [100, 20, 300, 280]}, "min_size": 44, "max_size": 44, "scale_x": 0.55}])
     r = mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out.png")
     rep = json.load(open(tmp_path / "out.png.letter.json"))["regions"][0]
     assert rep["status"] == "set", r.stdout + r.stderr
-    job(tmp_path, [{"id": "a", "text": words, "shape": {"box": [100, 20, 300, 280]}, "min_size": 30, "max_size": 30, "scale_x": 1.0}])
+    job(tmp_path, [{"id": "a", "text": words, "font": FACE, "shape": {"box": [100, 20, 300, 280]}, "min_size": 44, "max_size": 44, "scale_x": 1.0}])
     mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out.png")
     assert json.load(open(tmp_path / "out.png.letter.json"))["regions"][0]["status"] == "overflow", "the test needs a line too wide at full width"
 
