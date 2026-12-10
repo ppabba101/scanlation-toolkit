@@ -9,7 +9,7 @@ and stops by itself. No model watches it.
   run.py status RUN_DIR --json       the same as JSON; --html writes RUN_DIR/status.html, one static page to open in a
                                      browser. A working runner rewrites status.json and status.html on every pass
   run.py cost [RUN_DIR]              tokens each group's agent used, by group, chapter and lane; money only if the
-                                     run folder has your own prices.toml (docs/operations.md)
+                                     run folder has your own prices.toml (docs/operations.md). e.g. run.py cost runs/my-series
   run.py requeue [RUN_DIR] ID...     put groups back in the queue (a failed group, or one to be done again)
   touch RUN_DIR/PAUSE                no new group is started; the running ones finish; remove the file to carry on
 
@@ -956,6 +956,7 @@ class Run:
         it when [run] idle_stop is set, else None. Time the runner itself was not running is not the agent's."""
         mins = float(self.cfg["run"]["idle_minutes"])
         if mins <= 0:
+            g.pop("idle_minutes", None)
             return None
         quiet = (self.now() - max(watch.last_activity(self.gdir(g)), g.get("started", 0), self._awake)) / 60
         if quiet < mins:
@@ -974,7 +975,9 @@ class Run:
     def pulse(self, q, t0):
         """Once a pass: notice that the runner itself was not running, send the heartbeat, send the digest when due."""
         now = self.now()
-        if self._pass_at and now - self._pass_at > max(300.0, 10 * float(self.cfg["run"]["poll_seconds"])):
+        if self._pass_at is None:
+            self._awake = now                                       # a runner just started cannot say what its agents did before it
+        elif now - self._pass_at > max(300.0, 10 * float(self.cfg["run"]["poll_seconds"])):
             self._awake = now
             self.say(f"the runner made no pass for {(now - self._pass_at) / 60:.0f} min (the machine slept, or a pass was held up); "
                      "the agents' quiet time is counted from now")

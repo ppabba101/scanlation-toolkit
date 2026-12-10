@@ -16,6 +16,17 @@ from test_runner import make_run, queue  # noqa: E402
 SLEEPER = "sleep 60 & wait\n"                                       # an agent that is alive and writes nothing
 
 
+def ticking(step=120.0):
+    """A clock that starts now and moves on two minutes each time it is read, so quiet time builds up pass by pass
+    as it does in a real run, with no waiting."""
+    t = [time.time() - step]
+
+    def now():
+        t[0] += step
+        return t[0]
+    return now
+
+
 def set_toml(root, old, new):
     cfg = (root / "run.toml").read_text()
     assert old in cfg, old
@@ -92,25 +103,40 @@ def test_time_the_runner_itself_was_not_running_is_not_held_against_the_agent(tm
     assert r.idle(q[0]) is None and q[0]["idle_minutes"] == 31
 
 
+def test_a_runner_that_has_just_started_does_not_judge_silence_it_did_not_see(tmp_path):
+    root, r, q = staged(tmp_path, idle_minutes=30, idle_stop="true")
+    age(root / "groups" / "ch1-01", 3 * 3600)                        # an agent left running by an earlier runner: its folder is hours old
+    q[0]["started"] = int(time.time()) - 4 * 3600
+    clock = [time.time()]
+    r.now = lambda: clock[0]
+    r.pulse(q, int(clock[0]))                                        # this runner's first pass
+    assert r.idle(q[0]) is None
+    clock[0] += 29 * 60
+    r._pass_at = clock[0]
+    assert r.idle(q[0]) is None
+    clock[0] += 2 * 60                                               # half an hour of silence that this runner did see
+    assert r.idle(q[0]).startswith("stopped: its agent wrote nothing for 31 min")
+
+
 def test_idle_stop_ends_the_group_and_files_the_reason(tmp_path):
-    root = make_run(tmp_path, agent=SLEEPER, chapters=(("ch1", 1),), idle_minutes=30, idle_stop="true")
+    root = make_run(tmp_path, agent=SLEEPER, chapters=(("ch1", 1),), idle_minutes=3, idle_stop="true")
     r = rig.Run(str(root))
-    r.now = lambda: time.time() + 3600                               # an hour on: the agent has been silent that long
+    r.now = ticking()                                                # two passes on, the agent has been silent four minutes
     t = time.time()
     r.run()
     g = queue(root)[0]
-    assert g["status"] == "failed" and "wrote nothing for" in g["why"] and "idle_minutes = 30" in g["why"]
+    assert g["status"] == "failed" and "wrote nothing for" in g["why"] and "idle_minutes = 3" in g["why"]
     assert not r.alive(g) and time.time() - t < 20
 
 
 def test_without_idle_stop_a_quiet_group_is_left_running(tmp_path, capsys):
-    root = make_run(tmp_path, agent=SLEEPER, chapters=(("ch1", 1),), idle_minutes=30)
+    root = make_run(tmp_path, agent=SLEEPER, chapters=(("ch1", 1),), idle_minutes=3)
     r = rig.Run(str(root))
-    r.now = lambda: time.time() + 3600
+    r.now = ticking()
     r.run(max_passes=3)
     g = queue(root)[0]
     try:
-        assert g["status"] == "running" and g["idle_minutes"] >= 59 and r.alive(g)
+        assert g["status"] == "running" and g["idle_minutes"] >= 3 and r.alive(g)
         assert (root / "run.log").read_text().count("IDLE:") == 1
         r.status()
         assert "running but written nothing lately: ch1-01 (" in capsys.readouterr().out

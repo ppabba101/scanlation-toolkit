@@ -2,7 +2,8 @@
 """Liveness for an unattended run: when a group's agent last wrote anything, and a heartbeat that lets a monitor
 outside this machine notice that the runner has stopped.
 
-  watch.py GROUP_DIR       print how many minutes ago anything under a group folder was last written
+  watch.py GROUP_DIR       print how many minutes ago anything under a group folder was last written,
+                           e.g. watch.py runs/my-series/groups/ch-001-01
 
 Used by rig/run.py for `[run] idle_minutes` and `[notify] heartbeat` (docs/operations.md).
 """

@@ -2,7 +2,8 @@
 """Token ledger: what a group's agent used, read from the structured output its command-line tool left in the
 group folder, and what that comes to at prices the operator supplies.
 
-  ledger.py GROUP_DIR      print what is read from one group folder (the format found, tokens per model)
+  ledger.py GROUP_DIR      print what is read from one group folder (the format found, tokens per model),
+                           e.g. ledger.py runs/my-series/groups/ch-001-01
 
 There is one small reader per known output format. A folder none of them recognises is "unknown": tokens are
 never guessed. Counts are brought to one meaning whatever the tool calls them:

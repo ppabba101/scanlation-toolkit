@@ -121,7 +121,9 @@ Choosing the figure:
   until the five-hour limit refills, which can be hours: with it, leave `idle_stop` off, or keep groups from
   starting into a spent window with the lane's `hold_until` ([scheduling.md](scheduling.md)).
 - Time during which the runner itself made no pass (the machine slept, or a pass was held up for more than five
-  minutes) is not counted against the agents; `run.log` says when that happened.
+  minutes) is not counted against the agents; `run.log` says when that happened. For the same reason a runner
+  that has just been started counts quiet time from its own start: an agent left running by an earlier runner is
+  not stopped for silence this one did not see.
 
 This catches an agent that has stopped writing. It does not catch one that is busy doing the same thing over
 and over. Both rules were exercised with stand-in agents and an injected clock, not yet on a real run.

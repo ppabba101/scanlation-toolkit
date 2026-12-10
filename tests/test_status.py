@@ -3,7 +3,6 @@ import json
 import os
 import re
 import sys
-import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "rig"))
@@ -12,6 +11,7 @@ import run as rig  # noqa: E402
 import statuspage  # noqa: E402
 from test_ledger import WITH_LOG  # noqa: E402
 from test_runner import make_run, queue  # noqa: E402
+from test_watch import ticking  # noqa: E402
 
 # makes ch1's pages and leaves ch2's undone; both leave an event stream with their tokens
 HALF = WITH_LOG + 'case "$PWD" in *ch2-*) rm -f p*/final.png;; esac\n'
@@ -77,16 +77,16 @@ def test_a_reason_is_escaped_whatever_a_stop_command_printed(tmp_path):
 
 
 def test_while_groups_run_the_page_lists_them_with_their_minutes(tmp_path):
-    root = make_run(tmp_path, agent="sleep 60 & wait\n", chapters=(("ch1", 2),), group_pages=1, workers=1, idle_minutes=30, max_paid_calls=40)
+    root = make_run(tmp_path, agent="sleep 60 & wait\n", chapters=(("ch1", 2),), group_pages=1, workers=1, idle_minutes=3, max_paid_calls=40)
     r = rig.Run(str(root))
-    r.now = lambda: time.time() + 3600                               # the watchdog's clock: an hour on, so the group counts as quiet
+    r.now = ticking()                                                # the watchdog's clock: minutes pass with each pass, so the group counts as quiet
     r.run(max_passes=3)
     q = queue(root)
     try:
         s = json.load(open(root / "status.json"))
         assert s["state"] == "running" and s["groups"] == {"done": 0, "running": 1, "failed": 0, "todo": 1} and s["not_starting"] is None
         assert s["paid_cap"] == 40 and [x["group"] for x in s["running"]] == ["ch1-01"]
-        assert s["running"][0]["idle_minutes"] >= 59 and s["running"][0]["tokens"] is None
+        assert s["running"][0]["idle_minutes"] >= 3 and s["running"][0]["tokens"] is None
         page = (root / "status.html").read_text()
         no_outside_assets(page)
         assert 'data-live="1"' in page and "nothing written for" in page and "of a cap of 40" in page
