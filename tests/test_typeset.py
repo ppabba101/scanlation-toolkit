@@ -161,3 +161,119 @@ def test_a_font_fonttools_cannot_read_is_still_set_and_reported_unkerned(tmp_pat
     assert abs(f.units("LT") * 1000 - (513 + 524)) < 2          # Pillow's advances at a size where rounding is nothing
     job(tmp_path, [{"id": "a", "text": "LATE TRAIN", "shape": {"box": [20, 20, 380, 280]}}])
     assert letter_here(tmp_path)["regions"][0]["status"] == "set"
+
+
+# ------------------------------------------------------------------------------------------------ the capital I
+
+def lettering_face(path):
+    """A tiny all-capitals face built the way lettering faces are: a barred I on the capital key, a plain stroke
+    on the lowercase key, every other letter one block on both keys. Made here so no licensed face is needed."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    def glyph(*rects):
+        pen = TTGlyphPen(None)
+        for x0, y0, x1, y1 in rects:
+            pen.moveTo((x0, y0)); pen.lineTo((x0, y1)); pen.lineTo((x1, y1)); pen.lineTo((x1, y0)); pen.closePath()
+        return pen.glyph()
+
+    glyphs = {".notdef": glyph((50, 0, 450, 700)), "space": glyph()}
+    adv = {".notdef": (500, 50), "space": (250, 0)}
+    cmap = {32: "space"}
+    for ch in "ABCDEFGHJKLMNOPQRSTUVWXYZ":
+        glyphs[ch], adv[ch] = glyph((60, 0, 540, 700)), (600, 60)
+        cmap[ord(ch)] = cmap[ord(ch.lower())] = ch
+    glyphs["I"], adv["I"] = glyph((60, 600, 540, 700), (240, 100, 360, 600), (60, 0, 540, 100)), (600, 60)
+    glyphs["i"], adv["i"] = glyph((60, 0, 180, 700)), (240, 60)
+    for name, ch, rect, a in (("period", ".", (60, 0, 160, 100), 220), ("quotesingle", "'", (60, 500, 140, 700), 200),
+                              ("hyphen", "-", (40, 300, 260, 380), 300)):
+        glyphs[name], adv[name] = glyph(rect), (a, rect[0])
+        cmap[ord(ch)] = name
+    cmap[ord("I")], cmap[ord("i")] = "I", "i"
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(list(glyphs))
+    fb.setupCharacterMap(cmap)
+    fb.setupGlyf(glyphs)
+    fb.setupHorizontalMetrics(adv)
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "Test Lettering Caps", "styleName": "Regular"})
+    fb.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800, usWinDescent=200)
+    fb.setupPost()
+    fb.save(str(path))
+    return str(path)
+
+
+@pytest.mark.parametrize("text, want", [
+    ("I THINK IT IS", "I THiNK iT iS"),                                  # the pronoun keeps its bars; words do not
+    ("I'M SURE I'D KNOW IF I'LL WIN; I'VE TRIED", "I'M SURE I'D KNOW iF I'LL WiN; I'VE TRiED"),
+    ("THE F.B.I. WANTS MY I.D.", "THE F.B.I. WANTS MY I.D."),              # dotted initials: each letter stands alone
+    ("THE FBI AND THE CIA", "THE FBI AND THE CIA"),                       # initialisms on the short built-in list
+    ("I-I DIDN'T", "I-I DiDN'T"),                                         # a stuttered pronoun
+    ("I-IT'S HIM", "i-iT'S HiM"),                                         # a stuttered IT is not the pronoun
+    ("HI! I\nIN LINE", "Hi! I\niN LiNE"),
+])
+def test_only_the_pronoun_its_contractions_and_acronyms_keep_the_barred_i(text, want):
+    assert typeface.plain_i(text) == want
+    assert typeface.plain_i(text).upper() == text
+
+
+def test_which_capital_i_a_face_has_is_read_off_its_glyphs(tmp_path):
+    made = lettering_face(tmp_path / "caps.ttf")
+    assert typeface.capital_i(made) == "lowercase key"
+    assert typeface.capital_i(NEUE) == "crossbar only"                  # its lowercase i is a dotted i, not a capital stroke
+    assert typeface.capital_i(os.path.join(FONTS, "bangers", "Bangers-Regular.ttf")) == "plain"
+    assert typeface.capital_i(os.path.join(FONTS, "patrickhandsc", "PatrickHandSC-Regular.ttf")) == "plain"
+    assert typeface.set_caps("It is I", made) == "iT iS I" and typeface.set_caps("It is I", NEUE) == "IT IS I"
+
+
+def test_a_lettering_face_sets_the_plain_i_inside_words(tmp_path):
+    """Upper-casing the line put the barred I in THINK, IT and IS: the best-known mark of amateur lettering."""
+    made = lettering_face(tmp_path / "caps.ttf")
+    f = typeface.face(made)
+    size = 40
+
+    def ink_width(**region):
+        job(tmp_path, [{"id": "a", "font": made, "size": size, "center": [300, 100], **region}], size=(600, 200), **region.pop("_job", {}))
+        rep = letter_here(tmp_path)
+        x0, _, x1, _ = rep["regions"][0]["ink_bbox"]
+        return x1 - x0 + 1, rep
+
+    def ink_of(keyed):                  # advance to advance, less the side bearings (60 units each side)
+        return f.width(keyed, size) - 0.12 * size
+
+    got, rep = ink_width(text="Kit is I")
+    assert abs(got - ink_of("KiT iS I")) <= 2, (got, ink_of("KiT iS I"), ink_of("KIT IS I"))
+    assert "plain stroke inside words" in rep["typesetter"]["capital_i"]["caps.ttf"]
+    got, _ = ink_width(text="Kit is I", plain_i=False)                 # the rule switched off for a region
+    assert abs(got - ink_of("KIT IS I")) <= 2
+    got, _ = ink_width(text="Kit is I", _job={"acronyms": ["kit"]})    # an initialism the job names keeps its bars
+    assert abs(got - ink_of("KIT iS I")) <= 2
+    got, _ = ink_width(text="Kit is I", caps=False)                    # not all-capitals lettering: set as typed
+    assert abs(got - ink_of("Kit is I")) <= 2
+
+
+def test_the_fit_is_measured_with_the_i_that_is_drawn(tmp_path):
+    made = lettering_face(tmp_path / "caps.ttf")
+    f = typeface.face(made)
+    wide, narrow = f.width("MINIMISING", 30), f.width("MiNiMiSiNG", 30)
+    box = [20, 20, 20 + int((wide + narrow) / 2) + 10, 120]             # room for the plain strokes only
+    region = {"id": "a", "text": "minimising", "font": made, "shape": {"box": box}, "min_size": 30, "max_size": 30, "margin": 5,
+              "lines": ["minimising"], "scale_x": 1.0}                    # one line at full width: no hyphen, no condensing
+    job(tmp_path, [region], size=(600, 200))
+    rep = letter_here(tmp_path)["regions"][0]
+    assert rep["status"] == "set" and rep["lines"] == ["MINIMISING"], rep    # the report shows the words, not the keys
+    job(tmp_path, [{**region, "plain_i": False}], size=(600, 200))
+    assert letter_here(tmp_path)["regions"][0]["status"] == "overflow"
+
+
+def test_a_face_with_no_plain_i_is_left_alone_and_said_once(tmp_path):
+    job(tmp_path, [{"id": "a", "text": "I think it is", "shape": {"box": [20, 20, 380, 140]}},
+                   {"id": "b", "text": "This is it", "shape": {"box": [20, 150, 380, 280]}}])
+    r = mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    assert r.returncode == 0 and r.stdout.count("has no plain-stroke I") == 1, r.stdout + r.stderr
+    got = json.load(open(tmp_path / "out.png.letter.json"))
+    assert "no plain-stroke I" in got["typesetter"]["capital_i"]["ComicNeue-Bold.ttf"]
+    assert " ".join(got["regions"][0]["lines"]) == "I THINK IT IS"
+    job(tmp_path, [{"id": "a", "text": "I'm sure I'd know", "shape": {"box": [20, 20, 380, 140]}}])   # nothing here wants a plain I
+    r = mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    assert "has no plain-stroke I" not in r.stdout

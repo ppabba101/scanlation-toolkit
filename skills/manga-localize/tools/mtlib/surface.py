@@ -304,7 +304,12 @@ def render(r: dict, font_path: str, font_at, S: float, canvas_wh: tuple[int, int
     if fw < 4 or fh < 4:
         die(f"region {r.get('id')}: its quad is {fw:.0f} x {fh:.0f} px, too small to letter")
     W, H = max(8, int(round(fw * S * SS))), max(8, int(round(fh * S * SS)))
-    text = r["text"].upper() if r.get("caps", True) else r["text"]
+    def caps(t: str) -> str:               # as in a balloon: upper-cased, the plain-stroke I inside words where the face has one
+        if not r.get("caps", True):
+            return t
+        return typeface.set_caps(t, font_path, r.get("_acronyms", typeface.ACRONYMS), bool(r.get("plain_i", True)))
+
+    text = caps(r["text"])
     fill = parse_color(r.get("fill", "#111"))
     stroke = dict(r["stroke"]) if r.get("stroke") else None
     if stroke:
@@ -318,9 +323,7 @@ def render(r: dict, font_path: str, font_at, S: float, canvas_wh: tuple[int, int
     if stack:
         flat, info = _flat_stack(text.replace("\n", ""), font_path, font_at, W, H, r, fill, stroke)
     else:
-        lines = r.get("lines") or text.split("\n")
-        if r.get("caps", True):
-            lines = [ln.upper() for ln in lines]
+        lines = caps("\n".join(r["lines"])).split("\n") if r.get("lines") else text.split("\n")
         flat, info = _flat_lines(lines, font_path, font_at, W, H, r, fill, stroke)
     # project: premultiplied alpha, or the warp leaves a dark fringe round the letters
     arr = np.asarray(flat).astype(np.float32)

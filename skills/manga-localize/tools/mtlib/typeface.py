@@ -19,14 +19,17 @@ TYPESETTER_VERSION is written into every letter report. It goes up whenever size
 job that has not changed:
   1  Pillow's own layout: no GPOS kerning without Raqm, whole-pixel advances
   2  this module: the face's pair kerning, exact advances, identical with or without Raqm
+  3  the plain-stroke I inside words, in a face that carries one on its lowercase key (see capital_i)
 """
 from __future__ import annotations
 
 import os
+import re
 
-from PIL import ImageFont
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
-TYPESETTER_VERSION = 2
+TYPESETTER_VERSION = 3
 
 _FONT_CACHE: dict = {}
 _FACES: dict = {}
@@ -236,3 +239,113 @@ def draw_run(d, x: float, base: float, text: str, font: ImageFont.FreeTypeFont, 
 def kerning_used(paths) -> dict:
     """{font file name: kerning source} for a report."""
     return {os.path.basename(p): describe(p) for p in sorted(set(paths))}
+
+
+# ---- the capital I --------------------------------------------------------------------------------------
+#
+# Comic lettering is all capitals, and a comic face has two capital I's: the one with a bar across its top and
+# foot, and a plain stroke. Convention keeps the barred one for the pronoun "I", its contractions (I'M, I'LL,
+# I'D, I'VE) and initials or acronyms (F.B.I.), and sets the plain stroke inside every other word. Faces made
+# for lettering put the barred form on the capital key and the plain stroke on the lowercase key, so text that
+# has simply been upper-cased comes out with a bar on every I. Which form a face has on which key is read off
+# the glyphs' shapes, not off the face's name.
+
+# Initialisms common in dialogue that are not also ordinary words. A series adds its own in the job's or the
+# style sheet's "acronyms"; a dotted form (F.B.I., I.D.) needs no entry, since each letter then stands alone.
+ACRONYMS = frozenset({"FBI", "CIA", "ID", "IQ", "ICU", "VIP", "DIY", "MRI", "HIV", "IOU"})
+
+_I_FORM: dict = {}
+
+
+def _stroke_profile(path: str, ch: str, size: int = 300) -> dict | None:
+    """One glyph's ink: where it starts and how tall it is (in ems), how wide it is near the top, across the
+    middle and near the foot, and whether any row between top and foot is empty (the gap under a dot)."""
+    font = font_at(path, size)
+    im = Image.new("L", (size * 3, size * 3), 0)
+    ImageDraw.Draw(im).text((size, size * 2), ch, font=font, fill=255, anchor="ls")
+    a = np.asarray(im) > 96
+    rows = np.nonzero(a.any(axis=1))[0]
+    if not len(rows):
+        return None
+    top, foot = int(rows.min()), int(rows.max())
+    ext = np.zeros(foot - top + 1)
+    for k, y in enumerate(range(top, foot + 1)):
+        xs = np.nonzero(a[y])[0]
+        if len(xs):
+            ext[k] = xs.max() - xs.min() + 1
+    h = len(ext)
+
+    def band(lo: float, hi: float) -> float:
+        return float(np.median(ext[int(lo * h): max(int(lo * h) + 1, int(hi * h))]))
+
+    return {"top": (size * 2 - top) / size, "height": h / size, "head": band(0.03, 0.12), "stem": max(1.0, band(0.35, 0.65)),
+            "foot": band(0.88, 0.97), "gap": bool((ext == 0).any()), "px": h}
+
+
+def capital_i(path: str) -> str:
+    """Which capital I the face offers:
+      "lowercase key"  a barred I on the capital key and a plain stroke of the same height on the lowercase key
+      "plain"          the capital I is itself a plain stroke (most sans and display faces): nothing to choose
+      "crossbar only"  the capital I is barred and the face has no plain stroke to set instead"""
+    form = _I_FORM.get(path)
+    if form is None:
+        form = "plain"
+        try:
+            cap, low = _stroke_profile(path, "I"), _stroke_profile(path, "i")
+            barred = cap is not None and cap["head"] >= 1.5 * cap["stem"] and cap["foot"] >= 1.5 * cap["stem"]
+            if barred:
+                stroke = (low is not None and not low["gap"] and low["head"] <= 1.35 * low["stem"]
+                          and low["foot"] <= 1.35 * low["stem"] and low["px"] >= 2.5 * low["stem"]
+                          and low["height"] >= 0.9 * cap["height"] and abs(low["top"] - cap["top"]) <= 0.08)
+                form = "lowercase key" if stroke else "crossbar only"
+        except Exception:  # noqa: BLE001  (a face that cannot be drawn is reported elsewhere)
+            form = "plain"
+        _I_FORM[path] = form
+    return form
+
+
+_WORD = re.compile(r"[^\W_]+")
+
+
+def plain_i(text: str, acronyms=ACRONYMS) -> str:
+    """Upper-case text with every I that convention sets as a plain stroke written as "i" (the key that holds
+    it). Left barred: the word I, with or without a contraction after it; single letters (so dotted initials);
+    a stuttered I-I; and the acronyms given. I-IT'S is a stutter of IT, so both are plain."""
+    out, last = [], 0
+    words = list(_WORD.finditer(text))
+    for k, m in enumerate(words):
+        w = m.group()
+        if "I" not in w:
+            continue
+        if w == "I":
+            # the pronoun, unless it is the stuttered start of the word that follows (I-IT'S, I-I-IF)
+            j, plain = k, False
+            while j + 1 < len(words) and text[words[j].end(): words[j + 1].start()] == "-":
+                j += 1
+                if words[j].group() != "I":
+                    plain = words[j].group().startswith("I") and words[j].group() not in acronyms
+                    break
+            if not plain:
+                continue
+        elif w in acronyms:
+            continue
+        out.append(text[last: m.start()])
+        out.append(w.replace("I", "i"))
+        last = m.end()
+    out.append(text[last:])
+    return "".join(out)
+
+
+def set_caps(text: str, path: str, acronyms=ACRONYMS, plain: bool = True) -> str:
+    """Text as an all-capitals region is set in this face: upper-cased, and where the face keeps a plain-stroke
+    I on its lowercase key, with that I inside words. Upper-casing the result gives the plain text back."""
+    text = text.upper()
+    if plain and "I" in text and capital_i(path) == "lowercase key":
+        return plain_i(text, acronyms)
+    return text
+
+
+def wants_plain_i(text: str, acronyms=ACRONYMS) -> bool:
+    """Does this text hold an I that convention sets as a plain stroke?"""
+    up = text.upper()
+    return "I" in up and plain_i(up, acronyms) != up

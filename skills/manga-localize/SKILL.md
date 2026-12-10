@@ -441,6 +441,17 @@ Any file name works as a `"font"` too, and a job can remap roles with `"fonts": 
   them under `"typesetter"`. A page lettered by an older version re-sets with slightly
   different sizes and breaks: after an upgrade, re-run `letter` on every page of a chapter,
   not on some.
+- *The capital I.* Lettering is all capitals, and a lettering face has two capital I's: one
+  with a bar across its top and foot, and a plain stroke. The barred one is for the pronoun
+  "I", its contractions (I'M, I'LL, I'D, I'VE) and initials or acronyms; inside any other
+  word it is the best-known mark of amateur lettering. Write the text normally. In a face
+  that keeps the plain stroke on its lowercase key (the faces made for lettering do; the
+  tool looks at the glyphs, not the name), `letter` sets the plain stroke inside words and
+  keeps the bar where it belongs. Dotted initials (F.B.I.) and a short list of common
+  initialisms keep their bars; name the series' own in the job or in `styles.json`:
+  `"acronyms": ["IRS"]`. A face with no plain stroke, which includes the bundled Comic Neue,
+  is set as it is and `letter` says so once: nothing is faked. `"plain_i": false` in a
+  region or in `defaults` turns the rule off.
 
 Styling a region:
 - `"fill"`: any colour (`"#111"`, `"white"`, `[r,g,b]`) or `"auto"` (dark on a light ground, light on a dark one).

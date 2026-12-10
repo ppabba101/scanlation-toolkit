@@ -220,6 +220,14 @@ def _breaks(words: list[str]):
                     yield lines
 
 
+def _caps(r: dict, text: str, font_path: str) -> str:
+    """The text as this region sets it: as written when "caps" is false; otherwise upper-cased, and in a face
+    that keeps a plain-stroke I on its lowercase key, with that I inside words (typeface.py, the capital I)."""
+    if not r.get("caps", True):
+        return text
+    return typeface.set_caps(text, font_path, r.get("_acronyms", typeface.ACRONYMS), bool(r.get("plain_i", True)))
+
+
 def _half_widths(mask: np.ndarray, cx: int) -> np.ndarray:
     """For each row, the widest run centred on cx that stays inside the mask."""
     h, w = mask.shape
@@ -253,10 +261,10 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
         if xs.min() <= c <= xs.max() and inner[:, c].any():
             cxs.append(c)
     hw_cache = {c: _half_widths(inner, c) for c in cxs}
-    text = r["text"].upper() if r.get("caps", True) else r["text"]
+    text = _caps(r, r["text"], font_path)
     forced = r.get("lines") or (text.split("\n") if "\n" in text else None)
-    if forced and r.get("caps", True):
-        forced = [ln.upper() for ln in forced]
+    if forced:
+        forced = _caps(r, "\n".join(forced), font_path).split("\n")
     words = text.split()
     # Widths come from the font file (advances and pair kerning), at size 1: each wrap and each word is measured
     # once here and multiplied by the size below. Asking Pillow for every line at every size was nine tenths of
@@ -549,10 +557,7 @@ def _draw_lines(lines, font, fill, stroke, line_h, tracking=0.0, jitter=None):
 
 
 def _place_layer(r: dict, font_path: str, S: float) -> Image.Image:
-    text = r["text"].upper() if r.get("caps", True) else r["text"]
-    lines = r.get("lines") or text.split("\n")
-    if r.get("caps", True):
-        lines = [ln.upper() for ln in lines]
+    lines = _caps(r, "\n".join(r.get("lines") or r["text"].split("\n")), font_path).split("\n")
     size = r["size"] * S
     font = font_at(font_path, size)
     stroke = dict(r["stroke"]) if r.get("stroke") else None
@@ -607,6 +612,8 @@ def cmd_letter(a) -> None:
                 sheet = json.load(open(cand))
                 if isinstance(sheet.get("fonts"), dict):       # the chapter's own choice of face for a role
                     job["fonts"] = {**sheet["fonts"], **job.get("fonts", {})}
+                if isinstance(sheet.get("acronyms"), list):    # the series' initialisms: they keep the barred I
+                    job["acronyms"] = list(job.get("acronyms", [])) + sheet["acronyms"]
                 for k, v in (sheet.get("styles") or sheet).items():
                     if isinstance(v, dict):
                         styles.setdefault(k, v)
@@ -616,6 +623,9 @@ def cmd_letter(a) -> None:
     only = set(a.only.split(",")) if a.only else None
     report, debug = [], []
     faces_used: set = set()
+    acronyms = typeface.ACRONYMS | {str(x).upper() for x in job.get("acronyms", [])}
+    i_forms: dict = {}          # face file -> which capital I it offers, for the faces that set capitals with an I in them
+    i_unmet: set = set()        # faces with no plain-stroke I that were given a word wanting one
     src_gray = None
     for raw in job["regions"]:
         if only and raw["id"] not in only:
@@ -656,6 +666,11 @@ def cmd_letter(a) -> None:
                 like_note = f"source characters {st['glyph']}px, weight {st['weight_class']}"
         fpath = find_font(r["font"], job.get("fonts", {}), base_dir)
         faces_used.add(fpath)
+        r["_acronyms"] = acronyms
+        if r.get("caps", True) and r.get("plain_i", True) and "I" in (r["text"] + " ".join(r.get("lines") or [])).upper():
+            form = i_forms[os.path.basename(fpath)] = typeface.capital_i(fpath)
+            if form == "crossbar only" and typeface.wants_plain_i(r["text"] + " " + " ".join(r.get("lines") or []), acronyms):
+                i_unmet.add(os.path.basename(fpath))
         # characters the face cannot draw are replaced for the face that will actually set them (`like` may
         # have just chosen it)
         r["text"] = font_safe(r["text"], fpath)
@@ -949,7 +964,8 @@ def cmd_letter(a) -> None:
             off = (round(bc[0] - shape_c[0], 1), round(bc[1] - shape_c[1], 1))
             off_centre = abs(off[0]) > 0.12 * shape_wh[0] or abs(off[1]) > 0.12 * shape_wh[1]
             report.append({"id": r["id"], "status": "set", "mode": "fit", "size": round(fit["size"] / S, 1),
-                           "lines": fit["lines"], "slack": fit["slack"], "font": os.path.basename(fpath),
+                           "lines": [ln.upper() for ln in fit["lines"]] if r.get("caps", True) else fit["lines"],
+                           "slack": fit["slack"], "font": os.path.basename(fpath),
                            "centred_on": centred_on or "shape", "offset_from_shape_centre": off,
                            "like": like_note + (f", condensed to {int(fit['sx'] * 100)}% width" if fit.get("sx", 1.0) != 1.0 else ""),
                            "off_centre": bool(off_centre and not centred_on), "hyphenated": hyph_note,
@@ -1071,6 +1087,13 @@ def cmd_letter(a) -> None:
     kerning = typeface.kerning_used(faces_used)
     if kerning:
         print(f"  typesetter v{typeface.TYPESETTER_VERSION}; pair kerning: " + "; ".join(f"{k} {v}" for k, v in kerning.items()))
+    said = {"lowercase key": "plain stroke inside words (from the face's lowercase key); the barred I kept for the pronoun, its contractions and acronyms",
+            "plain": "the face's capital I is a plain stroke",
+            "crossbar only": "the face has no plain-stroke I: every capital I is set barred"}
+    capital_i = {k: said[v] for k, v in sorted(i_forms.items())}
+    for k in sorted(i_unmet):
+        print(f"  NOTE: {k} has no plain-stroke I, so every capital I on this page is the barred form, inside words too. "
+              f"Nothing is faked. A lettering face that keeps the plain stroke on its lowercase key is set by the convention (FONTS.md).")
     if a.dry_run:
         print(f"dry run: {len(report) - n_over} fit, {n_over} overflow; nothing written")
         return
@@ -1086,7 +1109,7 @@ def cmd_letter(a) -> None:
     # re-runs the typesetter on the same underlay with no model call, and needs to know which file that was.
     try:
         write_json({"image": os.path.abspath(a.image), "job": os.path.abspath(a.job), "scale": S, "only": a.only,
-                    "typesetter": {"version": typeface.TYPESETTER_VERSION, "kerning": kerning},
+                    "typesetter": {"version": typeface.TYPESETTER_VERSION, "kerning": kerning, "capital_i": capital_i},
                     "regions": report}, a.out + ".letter.json")
     except Exception:  # noqa: BLE001
         pass

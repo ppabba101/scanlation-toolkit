@@ -150,3 +150,14 @@ A face is set with its own pair kerning, read from the font file (its GPOS `kern
 the older `kern` table). `letter` prints which it found for each face, or `none` for a face
 that carries no kerning: such a face is set letter by letter at its plain advances, which is
 what its designer shipped. Ligatures and contextual alternates are not applied.
+
+**The capital I.** In all-capitals lettering the I with a bar at top and foot belongs to the
+pronoun "I", its contractions and acronyms only; every other word takes the plain stroke.
+Faces made for comic lettering carry both: the barred form on the capital key, the plain
+stroke on the lowercase key. `letter` reads a face's glyphs to see whether it is built that
+way and, if so, follows the convention without anything in the job (SKILL.md, "What the
+typesetter does with the face"). None of the bundled faces is built that way. Comic Neue,
+Comic Relief, Sriracha, Chewy and Lilita One have a barred capital I and no plain one, so
+dialogue set in them has a bar on every I, and `letter` prints a NOTE saying so; the fix is
+a lettering face you are licensed to use, dropped into `fonts/`, not an edited glyph. A plain
+stroke that a face keeps somewhere else (a stylistic alternate, the bar key) is not used.
