@@ -224,3 +224,54 @@ def test_the_brief_names_every_folder_and_a_page_of_another_size(tmp_path):
     for mark in ("<PAGE_FOLDER", "<CHAPTER_FOLDER>", "<GROUP>", "<SKILL>", "{odd}", "@@"):
         assert mark not in text, mark
     assert "has confirmed that they have the right" in text
+
+
+PAID_AGENT = AGENT + "echo '{}' >> image-calls.jsonl; echo '{}' >> image-calls.jsonl\n"
+
+
+def test_the_paid_calls_of_an_attempt_that_was_set_aside_are_still_counted(tmp_path, capsys):
+    import statuspage
+    root = make_run(tmp_path, agent=PAID_AGENT, chapters=(("ch1", 1),))
+    t0 = int(time.time())
+    rig.Run(str(root)).run()
+    assert queue(root)[0]["paid_calls"] == 2
+    rig.Run(str(root)).requeue(["ch1-01"])
+    g = queue(root)[0]
+    assert g["status"] == "todo" and "paid_calls" not in g and [a["calls"] for a in g["earlier_paid"]] == [2]
+    r = rig.Run(str(root))
+    assert r.paid_calls(r.queue(), t0) == 2, "they count toward the cap of the run they were made in"
+    assert r.paid_calls(r.queue(), int(time.time()) + 60) == 0, "and not toward a later run's"
+    capsys.readouterr()
+    r.status()
+    assert "paid calls: 2, all by attempts that were set aside" in capsys.readouterr().out
+    assert statuspage.snapshot(r, r.queue())["paid_calls"] == 2
+    rig.Run(str(root)).run()                                        # the second attempt makes two more
+    g = queue(root)[0]
+    assert g["status"] == "done" and g["paid_calls"] == 2 and [a["calls"] for a in g["earlier_paid"]] == [2]
+    capsys.readouterr()
+    r = rig.Run(str(root))
+    r.status()
+    assert "paid calls: 4 (4.0 a page), 2 of them by attempts that were set aside" in capsys.readouterr().out
+    assert statuspage.snapshot(r, r.queue())["paid_calls"] == 4
+
+
+def test_a_group_requeued_while_the_run_goes_on_cannot_be_used_to_pass_the_cap(tmp_path):
+    agent = PAID_AGENT + '''case "$PWD" in *ch1-02) echo '["ch1-01"]' > "$RIG_RUN/requeue.json";; esac\n'''
+    root = make_run(tmp_path, agent=agent, chapters=(("ch1", 3),), group_pages=1, workers=1, max_paid_calls=3)
+    rig.Run(str(root)).run()
+    assert [g["status"] for g in queue(root)] == ["todo", "done", "todo"], "the first group's two calls were made: four of a cap of three"
+    last = open(root / "last-run.txt").read()
+    assert "max_paid_calls reached (4 " in last and "paid image and reader calls: 4" in last
+
+
+def test_an_attempt_that_died_with_its_runner_keeps_its_paid_calls_when_it_is_run_again(tmp_path):
+    root = make_run(tmp_path, agent=PAID_AGENT, chapters=(("ch1", 1),))
+    r = rig.Run(str(root))
+    q = r.queue()
+    q[0].update(status="running", started=int(time.time()) - 600)
+    rig.dump(q, r.queue_path)
+    os.makedirs(r.gdir(q[0]))
+    (root / "groups" / "ch1-01" / "image-calls.jsonl").write_text("{}\n{}\n{}\n")
+    r.run()
+    g = queue(root)[0]
+    assert g["status"] == "done" and g["paid_calls"] == 2 and [a["calls"] for a in g["earlier_paid"]] == [3]
