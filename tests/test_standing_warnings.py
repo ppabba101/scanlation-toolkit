@@ -133,10 +133,15 @@ def test_the_typesetters_own_report_of_an_undersized_name_is_flagged(tmp_path):
     run = a_run(tmp_path)
     flags = run.page_flags(str(tmp_path))
     assert len(flags) == 1 and flags[0]["region"] == "n" and flags[0]["kind"] == "size", flags
-    assert "(UNDERSIZED) and squeezed to 75% of its width" in flags[0]["say"], flags
-    name_page(tmp_path, ["TAKA-", "HASHI"])                        # broken once, but the typesetter still condensed it
-    assert [f["say"] for f in run.page_flags(str(tmp_path))] == ["squeezed to 75% of its width"]
-    name_page(tmp_path, ["TAKA-", "HASHI"], scale_x=1)             # as the rule gives it
+    assert "(UNDERSIZED)" in flags[0]["say"] and "squeezed" not in flags[0]["say"], flags
+    # The typesetter narrows type to 90% of its width at most on its own, and that is not put to the reviewer:
+    # broken once, the name is no longer undersized and nothing is left standing.
+    _, row = name_page(tmp_path, ["TAKA-", "HASHI"])
+    assert row["scale_x"] >= 0.9 and run.page_flags(str(tmp_path)) == [], row
+    # Under 90% only happens when the job asks for it on the region, and that does reach the reviewer.
+    _, row = name_page(tmp_path, ["TAKA-", "HASHI"], scale_x=0.75)
+    assert row["scale_x"] == 0.75 and [f["say"] for f in run.page_flags(str(tmp_path))] == ["squeezed to 75% of its width"]
+    name_page(tmp_path, ["TAKA-", "HASHI"], scale_x=1)             # held at full width
     assert run.page_flags(str(tmp_path)) == []
 
 
