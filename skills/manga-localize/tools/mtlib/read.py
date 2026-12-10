@@ -182,6 +182,71 @@ def cmd_secondread(a) -> None:
 
 
 # ---------------------------------------------------------------------------------------------
+# What a person is asked about afterwards. The agent is told to settle every box the second reader reports, and
+# nothing checked that it did: the two files stayed in the page folder and reached no one.
+
+FINAL_READS = ("secondread-final.json", "final.read.json")       # the names the briefs give the read of a finished page
+_CJK = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff01-\uff9f]")
+
+
+def _saved_pieces(path: str) -> tuple:
+    """(model, pieces with a usable box) from a file `secondread` wrote; nothing from a file that is not one."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return "", []
+    if not isinstance(data, dict) or not isinstance(data.get("pieces"), list):
+        return "", []
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)    # noqa: E731
+    ok = [p for p in data["pieces"] if isinstance(p, dict) and isinstance(p.get("box"), list) and len(p["box"]) == 4
+          and all(num(v) for v in p["box"]) and p["box"][2] > p["box"][0] and p["box"][3] > p["box"][1]]
+    return " ".join(str(data.get("model") or "").split())[:40], ok
+
+
+def review_flags(page_dir: str, regions: dict, min_overlap: float = 0.15) -> list:
+    """What `review.py index` files as proposed notes from the second reader's two files in a page folder.
+
+    work/secondread.json is its list for the SOURCE page: a piece that neither the inventory nor any region covers
+    (the test `secondread --inventory` prints as LOOK AT, repeated on the inventory as it is now) may be lettering
+    that was never translated. work/secondread-final.json is its list for the FINISHED page: every piece that is
+    not plainly English is lettering it still sees in Japanese. Each is a question with the reader's rough box,
+    never a change: the reader takes art for lettering, and a sign may have been kept on purpose."""
+    flat = lambda v, n: " ".join(str(v or "").split())[:n]                     # noqa: E731
+    flags, left = [], []
+
+    def flag(p, model, say):
+        seen = ", ".join(x for x in (flat(p.get("ja"), 40), flat(p.get("note"), 80)) if x and x != "?")
+        box = [int(round(v)) for v in p["box"]]
+        flags.append({"kind": "japanese-left", "by": "secondread", "box": box, "each_box": True,
+                      "say": f"a second reader{' (' + model + ')' if model else ''} {say}" + (f": {seen}" if seen else "")})
+
+    for name in FINAL_READS:
+        model, pieces = _saved_pieces(os.path.join(page_dir, "work", name))
+        for p in pieces:
+            ja = str(p.get("ja") or "")
+            if re.search("[A-Za-z]", ja) and not _CJK.search(ja):             # it read English: that is the new lettering
+                continue
+            left.append(p["box"])
+            flag(p, model, "still sees lettering that is not English here on the finished page (a sign kept on purpose may stay)")
+    model, pieces = _saved_pieces(os.path.join(page_dir, "work", "secondread.json"))
+    if pieces:
+        known = [r["box"] for r in regions.values() if r.get("box")]
+        known += [b for r in regions.values() for b in r.get("parts") or []]
+        try:
+            with open(os.path.join(page_dir, "inventory.json")) as f:
+                _boxes(json.load(f), known, page_dir)
+        except (OSError, ValueError):
+            pass
+        for p in pieces:
+            if any(_overlap(p["box"], k) >= min_overlap for k in known + left):   # listed, or already asked about above
+                continue
+            flag(p, model, f"saw {flat(p.get('kind'), 12) or 'lettering'} here on the source page that the inventory does not list "
+                           "(lettering never translated, or art it took for lettering)")
+    return flags
+
+
+# ---------------------------------------------------------------------------------------------
 # readback: does a finished English effect read in English order?
 #
 # The failure this catches: a two-part effect that runs from upper right down to lower left in the source is

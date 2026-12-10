@@ -64,6 +64,7 @@ from mtlib import who  # noqa: E402
 from mtlib import sampling  # noqa: E402
 from mtlib.letter import shape_mask  # noqa: E402
 from mtlib.judge import review_flags as translation_flags  # noqa: E402
+from mtlib.read import review_flags as secondread_flags  # noqa: E402
 
 KINDS = {
     "wording": "the English is wrong or reads badly",
@@ -235,6 +236,8 @@ class Review:
                       for rid, r in regs.items() if r.get("typeset") and CJK.search(r.get("en") or "")]
             flags += text.get(p["id"], [])
             flags += translation_flags(os.path.join(self.at(p, "dir"), "work", "translation-check.json"), regs)   # `mt secondread --translation`
+            if p.get("dir"):                                        # `mt secondread`: lettering the inventory lacks, or still in Japanese
+                flags += secondread_flags(self.at(p, "dir"), regs)
             # what `mt lint --json work/lint.json` left in the page folder; a finding on a line reworded since is out of date
             lint = load(os.path.join(self.at(p, "dir"), "work", "lint.json")) if p.get("dir") else None
             flags += [f for f in (lint.get("flags") or [] if isinstance(lint, dict) else []) if isinstance(f, dict)
@@ -253,6 +256,8 @@ class Review:
                 # reworded is a new finding and is asked about again.
                 fp = fingerprint((reg or {}).get("en"), (reg or {}).get("box")) if reg else ""
                 key = "|".join(str(x) for x in (p["id"], f.get("by"), f.get("region"), f.get("kind"), f.get("say"), fp))
+                if f.get("each_box") and not whole:                 # several findings that say the same of different places
+                    key += "|" + ",".join(str(int(v)) for v in box)
                 if key in seen:
                     continue
                 seen.add(key)
