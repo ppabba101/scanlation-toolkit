@@ -145,8 +145,17 @@ one at a time (20-30 s each; the endpoint is shared with other agents).
    narrower and taller crushes its letters. And a `sfxstyle` line saying SMALLER than
    the source is a defect to fix by laying the English out to fill the source's
    footprint; a sentence in the report does not clear it.
-7. **Review as a reader** (SKILL.md, last rule): whole page at 1x beside the source,
-   each panel row at 2x, write the flaw list, fix, look again.
+7. **The last look: every region, then up close, then as a reader** (SKILL.md section 6,
+   steps 3 and 6; `docs/views.md`). `./mt tiles source.png final.png --regions
+   inventory.json --regions job.json --out views/tiles.png` puts every region on numbered
+   sheets, source beside result, and prints an index. Open every sheet it names: is the
+   Japanese gone, is the English there, in the right place, about the size of what it
+   replaces? A tile finds; it does not judge. Then `./mt crop` at 3-4x every effect,
+   every tile the index marks as shown smaller, any small type and anything that looked
+   doubtful. Last, the whole page beside the source (`./mt sheet`: it prints its scale,
+   usually well under 1x, so that look is for layout only). Write the flaw list a reader
+   would make, fix, look again. Never judge fine residue or letterforms from a tile or
+   from a whole-page view.
 8. `./mt check … --json work/check.json` (evidence, not a verdict: SKILL.md section 6),
    `./mt diff source.png final.png --allow <all masks>`, `sfxstyle` on every effect.
 9. **Second read of the FINISHED page (required, every page):**

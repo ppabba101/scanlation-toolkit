@@ -566,3 +566,20 @@ def test_probe_refuses_a_point_off_the_page_and_shows_an_example(tmp_path):
     r = mt(tmp_path, "probe", "page.png", "--at", "12;x")
     assert r.returncode == 2 and "Traceback" not in r.stderr
     assert "Example" in mt(tmp_path, "probe", "-h").stdout
+
+
+def test_every_brief_takes_the_last_look_with_tiles_then_close_crops():
+    """The full-page brief still told the agent to review the whole page at 1x and each row at 2x, after the method
+    had moved to tile sheets of every region and 3-4x crops: a whole scan is shown well under 1x."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    flat = lambda path: " ".join(open(path, encoding="utf-8").read().split())     # noqa: E731
+    brief = flat(os.path.join(root, "skills", "manga-localize", "prompts", "agent-brief-full-page.md"))
+    step = brief[brief.index("7. **The last look"):brief.index("8. `./mt check")]
+    assert "./mt tiles source.png final.png --regions inventory.json --regions job.json --out views/tiles.png" in step
+    assert "3-4x every effect" in step and step.index("./mt tiles") < step.index("3-4x") < step.index("./mt sheet")
+    for top in ("rig", "skills", "docs"):
+        for folder, _, names in os.walk(os.path.join(root, top)):
+            for name in names:
+                if name.endswith((".md", ".txt")):
+                    text = flat(os.path.join(folder, name))
+                    assert "whole page at 1x" not in text and "whole at 1x" not in text, name

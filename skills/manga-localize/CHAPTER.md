@@ -35,8 +35,9 @@ money there. For dialogue-only pages a cheaper model is acceptable. Costs and ti
    this machine's memory carry (`docs/compute.md`). Each gets its page folder, the
    glossary (use it exactly; new entries go to `proposals.json`, never into the
    glossary itself) and its brief. Dialogue pages can be batched four to an agent.
-3. **Review, by a different reader.** Each finished page beside its source, whole at
-   1x and each panel row at 2x. What pages most often fail for, in order:
+3. **Review, by a different reader.** Each finished page beside its source: every region
+   on `mt tiles` sheets, then crops at 3-4x of effects, small type and anything doubtful,
+   and the whole page for layout (`docs/views.md`). What pages most often fail for, in order:
    - Japanese left: a second part of a split effect, a shape filed as art, a sign
    - effects heavier, rounder, smaller or with a different fill than the source
    - dialogue set small, or off-centre in its balloon
