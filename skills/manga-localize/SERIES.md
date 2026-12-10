@@ -72,7 +72,12 @@ settles each with a rule.
    registers against the glossary. Re-lettering from a job file is free.
 6. **Review.** `tools/review.py serve RUN_DIR`. The reviewer's time is the one cost that
    does not parallelise: at a minute a page, 2,000 pages is 33 hours, so the order in
-   which pages are shown matters more than anything else on this list.
+   which pages are shown matters more than anything else on this list. When every page
+   cannot be read, `tools/review.py sample RUN --rate 10 --seed 7` marks one page in ten of
+   every chapter, chosen by the seed alone, to be read in full whatever the checks found;
+   `sample RUN` then counts, by chapter and by agent lane, how many sampled pages a person
+   passed and how many had a confirmed defect. It estimates how many pages are bad; it
+   does not find them (`docs/review.md`).
 
 ## Parallelism: what actually limits it
 
