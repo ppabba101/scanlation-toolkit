@@ -100,3 +100,21 @@ drawn up in full, in `skills/manga-localize/SERIES.md` under "The cast sheet". I
 - Renaming a character with `review.py rule` locks the entry and keeps its cast fields.
 
 A glossary without these fields is read and merged exactly as before.
+
+## Who speaks, to whom, about whom
+
+Each page agent is asked to write three more things beside a line in `inventory.json`: `speaker` (who says it),
+`to` (who it is said to) and, when the Japanese sentence leaves its subject out, `subject` (who or what the
+sentence is about). Where the page does not settle one, it is asked to write `unclear`, with the candidates if it
+has them, instead of a guess:
+
+```json
+{"id": "b7", "kind": "balloon", "box": [412, 96, 540, 270], "ja": "...", "text": "TAKE IT BELOW.",
+ "speaker": "Doi", "to": "unclear: Mio or Ren", "subject": "the letter"}
+```
+
+`review.py index` turns every region with `unclear` in one of the three into a question in the review queue,
+pointing at that line (see [review.md](review.md)). You settle exactly the lines the agent could not, and nothing
+is changed on the question alone. An inventory without the fields raises no question.
+
+This does not check the lines where the agent was confidently wrong. Nothing here does.

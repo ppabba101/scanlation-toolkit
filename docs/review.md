@@ -32,6 +32,13 @@
   typeset line the finding carries the wording that would settle it, so Confirm re-sets the line on the spot at
   no cost; on a drawn effect it is only a question, since fixing it costs image calls. These run at
   `review.py index`, and have been tried on drawn test pages only, not on a real chapter.
+- **A line the agent was unsure whose it is comes to you as a question.** An inventory region may say who speaks
+  (`speaker`), to whom (`to`) and, where the Japanese leaves the subject out, who the sentence is about
+  (`subject`). Where the agent wrote `unclear` for one of them, `review.py index` files a *proposed* note on that
+  line, with the candidates the agent named. Look at the panel. If the English has the right person, dismiss it;
+  if not, save a wording note on the line with the English you want (a free fix) and dismiss the question.
+  Confirming it instead sends the line to an agent. It is asked once, and not again after you have worded the line
+  yourself. Pages whose inventories lack the fields raise nothing. Tried on drawn test pages only.
 - **No note is ever stuck.** A fix you reject goes to an agent with your words. A note that failed, came back
   with an agent's question, or sits in a staged job you will not run can be reopened (with your answer) or
   dropped. A page cannot be approved while a note on it is unsettled.
