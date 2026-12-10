@@ -58,9 +58,10 @@ def _styles(job: dict, base_dir: str) -> dict:
 
 
 def squeeze_of(rep: dict, raw: dict) -> float:
-    """The horizontal scale a region was set at. The report states it as a field where the typesetter writes
-    one, and otherwise in words ("condensed to 85% width")."""
-    for k in ("sx", "scale_x", "squeeze"):
+    """The horizontal scale a region was set at: the report's `scale_x`, which the typesetter writes for every
+    fitted region. The other names and the words ("condensed to 85% width") are read only for a report written
+    before it did."""
+    for k in ("scale_x", "sx", "squeeze"):
         if isinstance(rep.get(k), (int, float)) and rep[k] > 0:
             return float(rep[k])
     m = re.search(r"condensed to (\d+)% width", str(rep.get("like") or ""))

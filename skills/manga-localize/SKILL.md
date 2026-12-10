@@ -388,7 +388,13 @@ narrow balloon is set as two lines, `"lines": ["TAKA-", "HASHI"]`. It is never s
 
 English is read level: never turn a line sideways to fit a narrow
 balloon; rotate only what the source itself draws on a slant. `letter` marks type
-under 8 px (at a page about 1170 px high) TOO SMALL. It narrows type to 95% or 90% of
+under 8 px (at a page about 1170 px high) TOO SMALL. It prints UNDERSIZED only when
+the line is far under its source's size AND another setting it can compute itself is
+clearly larger (other breaks, or one hyphen break of the longest word); the line names
+that setting and its size, and the page is not finished until it is taken. Where
+nothing sets the line larger it prints "small for its source ... Deliver it": that is
+not a warning, and rewording away from the meaning to clear it is wrong. Both are
+fields of the letter report (`undersized`, `small_for_source`, `remedy`). It narrows type to 95% or 90% of
 its width when that is what a line needs, and no further: narrower than that the
 upright strokes thin and the line looks squeezed. A region that does not fit at 90% is
 NOT LETTERED, and its line says how far off it is: about what share too long at

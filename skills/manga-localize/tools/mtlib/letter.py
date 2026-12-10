@@ -626,6 +626,68 @@ def fit_text(r: dict, raw: dict, mask: np.ndarray, fpath: str, centred_on):
     return fit, centred_on, hyph_note
 
 
+def choose_wording(r: dict, raw: dict, mask: np.ndarray, fpath: str, centred_first):
+    """The region fitted, with its shorter wording taken where the job gives one and the measurement calls for
+    it. Returns (fit or None, what it was centred on, hyphenation note, the region as set, a note on the wording)."""
+    fit, centred_on, hyph_note = fit_text(r, raw, mask, fpath, centred_first)
+    short_note = ""
+    if raw.get("text_short") and not raw.get("lines") and "\n" not in r["text"]:
+        # A script can give each line a shorter wording for tight balloons. Whether the full
+        # line fits is a measurement, so the tool makes the call, not the agent: a model handed
+        # both wordings takes the short one far more often than the fit requires, and the voice
+        # of the page goes with it.
+        want = (r.get("_like") or {}).get("glyph")
+        why = ("it does not fit at all" if fit is None else
+               f"it would set at {round(fit['size'], 1)} px, too small to read" if fit["size"] < 8 else
+               f"it would set at {round(fit['size'], 1)} px against source characters of {want} px" if want and fit["size"] < 0.7 * want else
+               "it needs a word broken with a hyphen" if hyph_note else
+               f"the job narrows it to {int(fit['sx'] * 100)}% width" if fit.get("sx", 1.0) < SQUEEZE_FLOOR else "")
+        if why:
+            r2 = {**r, "text": font_safe(raw["text_short"], fpath)}
+            fit2, c2, h2 = fit_text(r2, raw, mask, fpath, centred_first)
+            # the short wording must actually be better: clearly larger, or as large with no broken word
+            if fit2 is not None and (fit is None or fit2["size"] >= 1.12 * fit["size"]
+                                     or (hyph_note and not h2 and fit2["size"] >= 0.95 * fit["size"])):
+                fit, centred_on, hyph_note, r = fit2, c2, h2, r2
+                short_note = f"   [text_short used: the full line was tried first; {why}]"
+            else:
+                short_note = f"   [full line kept although {why}: text_short is no better]"
+    return fit, centred_on, hyph_note, r, short_note
+
+
+# A setting counts as clearly larger from this gain up. Narrowing to the 90% floor can gain 11% at most, so a
+# line that differs from the typesetter's own choice only in width is never called undersized for it.
+REMEDY_GAIN = 1.12
+
+
+def small_for_source(size: float, glyph, shape_wh, rotated: bool) -> bool:
+    """Is the English a fraction of the size of the lettering it replaces? Vertical Japanese leaves a TALL
+    NARROW space, and level English fitted across its width comes out far under the source's size."""
+    sw, sh = shape_wh or (0, 0)
+    return bool(glyph and not rotated and (size < 0.5 * glyph or (sh > 2.2 * sw and size < 0.65 * glyph)))
+
+
+def larger_setting(r: dict, raw: dict, mask: np.ndarray, fpath: str, centred_first, fit: dict) -> dict | None:
+    """Another setting of the same words that the typesetter can compute itself and that is clearly larger:
+    other line breaks, or one hyphen break of the longest word. None when there is none, which is always the
+    case for a region the typesetter broke itself: its own search has already tried them."""
+    if not (raw.get("lines") or "\n" in str(raw.get("text") or "")):
+        return None
+    text = font_safe(" ".join(str(raw.get("text") or "").split()), fpath)
+    if not text:
+        return None
+    free_r = {k: v for k, v in r.items() if k != "lines"}
+    free_r["text"] = text
+    free_raw = {k: v for k, v in raw.items() if k not in ("lines", "text_short")}
+    free_raw["text"] = text
+    alt, _, hyph = fit_text(free_r, free_raw, mask, fpath, centred_first)
+    if alt is None or alt["size"] < REMEDY_GAIN * fit["size"]:
+        return None
+    lines = [ln.upper() for ln in alt["lines"]] if r.get("caps", True) else list(alt["lines"])
+    return {"lines": lines, "size": round(float(alt["size"]), 1), "hyphenated": bool(hyph),
+            "scale_x": round(float(alt.get("sx", 1.0)), 2)}
+
+
 def shortfall(r: dict, raw: dict, mask: np.ndarray, fpath: str) -> dict:
     """A wording that did not fit, in numbers to reword it by: how much too long it is at min_size, about how
     many characters that is, and the size it would set at as written. Measured with the fitter itself."""
@@ -1048,33 +1110,15 @@ def cmd_letter(a) -> None:
             mask_fit = mask
             if S != 1.0:
                 mask = cv2.resize(mask.astype(np.uint8), (canvas.size[0], canvas.size[1]), interpolation=cv2.INTER_NEAREST) > 0
-            def _fit_text(r, centred_on):
-                return fit_text(r, raw, mask_fit, fpath, centred_on)
-
             centred_first = centred_on
-            fit, centred_on, hyph_note = _fit_text(r, centred_first)
-            short_note = ""
-            if raw.get("text_short") and not raw.get("lines") and "\n" not in r["text"]:
-                # A script can give each line a shorter wording for tight balloons. Whether the full
-                # line fits is a measurement, so the tool makes the call, not the agent: a model handed
-                # both wordings takes the short one far more often than the fit requires, and the voice
-                # of the page goes with it.
-                want = (r.get("_like") or {}).get("glyph")
-                why = ("it does not fit at all" if fit is None else
-                       f"it would set at {round(fit['size'], 1)} px, too small to read" if fit["size"] < 8 else
-                       f"it would set at {round(fit['size'], 1)} px against source characters of {want} px" if want and fit["size"] < 0.7 * want else
-                       "it needs a word broken with a hyphen" if hyph_note else
-                       f"the job narrows it to {int(fit['sx'] * 100)}% width" if fit.get("sx", 1.0) < SQUEEZE_FLOOR else "")
-                if why:
-                    r2 = {**r, "text": font_safe(raw["text_short"], fpath)}
-                    fit2, c2, h2 = _fit_text(r2, centred_first)
-                    # the short wording must actually be better: clearly larger, or as large with no broken word
-                    if fit2 is not None and (fit is None or fit2["size"] >= 1.12 * fit["size"]
-                                             or (hyph_note and not h2 and fit2["size"] >= 0.95 * fit["size"])):
-                        fit, centred_on, hyph_note, r = fit2, c2, h2, r2
-                        short_note = f"   [text_short used: the full line was tried first; {why}]"
-                    else:
-                        short_note = f"   [full line kept although {why}: text_short is no better]"
+            fit, centred_on, hyph_note, r, short_note = choose_wording(r, raw, mask_fit, fpath, centred_first)
+            # Is it far under the size of what it replaces, and can the typesetter itself do better? Decided here,
+            # at page scale, and written into the report as fields: nobody reads the verdict out of a sentence.
+            small, remedy = False, None
+            if fit is not None:
+                small = small_for_source(fit["size"], (r.get("_like") or {}).get("glyph"), shape_wh, bool(r.get("rotate")))
+                if small:
+                    remedy = larger_setting(r, raw, mask_fit, fpath, centred_first, fit)
             # Scale LAST, after every way of finding a fit. The condensing fallback above used to
             # run after this step, so on a 2x page a region it rescued was drawn at 1x size and 1x
             # position: an empty balloon and tiny text toward the top-left corner of the page.
@@ -1157,6 +1201,10 @@ def cmd_letter(a) -> None:
                     oy = int(round(fit["top"] + bh / 2 - (iy.min() + iy.max()) / 2))
                     ox = int(round(fit["cx"] - (ix.min() + ix.max()) / 2))
             letters.alpha_composite(layer, (max(0, ox), max(0, oy)), (max(0, -ox), max(0, -oy)))
+            # the drawn block, outline included, in page pixels (the faint fringe resampling leaves is not ink)
+            ink = layer.getchannel("A").point(lambda v: 255 if v >= 48 else 0).getbbox()
+            ink_bbox = ([round((ox + ink[0]) / S), round((oy + ink[1]) / S), round((ox + ink[2]) / S), round((oy + ink[3]) / S)]
+                        if ink else None)
             block_h = fit["cap_h"] + (len(fit["lines"]) - 1) * fit["line_h"]
             bc = (fit["cx"] / S, (fit["top"] + block_h / 2) / S)
             off = (round(bc[0] - shape_c[0], 1), round(bc[1] - shape_c[1], 1))
@@ -1166,7 +1214,13 @@ def cmd_letter(a) -> None:
                            "slack": fit["slack"], "font": os.path.basename(fpath),
                            "centred_on": centred_on or "shape", "offset_from_shape_centre": off,
                            "like": like_note + (f", condensed to {int(fit['sx'] * 100)}% width" if fit.get("sx", 1.0) != 1.0 else ""),
+                           # the horizontal scale, under this one name (1.0 is the face's own width); the distance
+                           # from one baseline to the next; the box of the drawn ink
                            "scale_x": round(float(fit.get("sx", 1.0)), 2),
+                           "line_pitch": round(fit["line_h"] / S, 1), "ink_bbox": ink_bbox,
+                           # undersized: far under its source AND the typesetter can itself set it clearly larger
+                           # (how is in "remedy"). small_for_source is the size test alone, kept for whoever wants it.
+                           "undersized": bool(remedy), "small_for_source": small, "remedy": remedy,
                            "off_centre": bool(off_centre and not centred_on), "hyphenated": hyph_note,
                            "wording": ("text_short" if short_note.startswith("   [text_short") else "text") if raw.get("text_short") else None, "short_note": short_note,
                            "role": raw.get("font", r.get("font")), "style": st_key,
@@ -1217,14 +1271,20 @@ def cmd_letter(a) -> None:
             # fraction of the source's size: a shout that filled the panel became a 45 px word, a caption 27 px
             # type at the top of an empty box (the first failure a reader notices on a page).
             g_, (sw_, sh_) = rep.get("src_glyph"), rep.get("shape_wh") or (0, 0)
-            if g_ and not rep.get("rotated") and (rep["size"] < 0.5 * g_ or (sh_ > 2.2 * sw_ and rep["size"] < 0.65 * g_)):
-                cx_, cy_ = rep.get("shape_c") or (0, 0)
+            if rep.get("undersized"):
+                fix = rep["remedy"]
+                how = (f"breaking it once as {' / '.join(fix['lines'])}" if fix["hyphenated"] and len(fix["lines"]) == 2
+                       else f"set as {' / '.join(fix['lines'])}, it")
+                at_width = "" if fix["scale_x"] >= 1.0 else f" at {fix['scale_x']:.0%} width"
                 line += (f"\n             <-- UNDERSIZED: the source lettering was about {g_:.0f}px and this is {rep['size']}px, in a space {sw_}x{sh_}px."
-                         f" Do NOT deliver it this small. A caption or narration BOX: turn the text to run down the box:"
-                         f" \"rotate\": -90 with \"shape\": {{\"box\": [{int(cx_ - sh_ / 2)}, {int(cy_ - sw_ / 2)}, {int(cx_ + sh_ / 2)}, {int(cy_ + sw_ / 2)}]}} (the same box on its side)."
-                         f" A big hand-drawn SHOUT or cry: it is drawn lettering, so letter it with the image model as you would an effect (`edit`, filling the space the source filled)."
-                         f" A person's NAME or a one-word line: break it ONCE at a syllable boundary with a hyphen, \"lines\": [\"TAKA-\", \"HASHI\"], so that it sets at a readable size, and never squeeze it (\"scale_x\": 1 holds it at full width)."
-                         f" Otherwise: a heavier, more condensed face and a forced \"lines\" stack that fills the height.")
+                         f" Do NOT deliver it this small: {how} sets at {fix['size']:g}px{at_width}."
+                         f" Give those \"lines\", or remove \"lines\" and the typesetter breaks it so."
+                         f" A person's NAME or a one-word line: break it ONCE at a syllable boundary with a hyphen, \"lines\": [\"TAKA-\", \"HASHI\"],"
+                         f" so that it sets at a readable size, and never squeeze it.")
+            elif rep.get("small_for_source"):
+                line += (f"\n             small for its source ({rep['size']}px where the source characters were about {g_:.0f}px) but as large as this space,"
+                         f" {sw_}x{sh_}px, allows: no other break the typesetter can make sets it clearly larger. Deliver it."
+                         f" (Only if this is a narration BOX and not a balloon may its text run down the box, \"rotate\": -90; a big hand-drawn shout is an effect, lettered with `edit`.)")
         elif rep["status"] == "set" and rep["mode"] == "surface":
             sf_ = rep["surface"]
             line += (f"  on a surface {sf_['flat_wh'][0]:.0f}x{sf_['flat_wh'][1]:.0f}px (corners from {rep.get('quad_from')}), letters {rep['size']}px high"
