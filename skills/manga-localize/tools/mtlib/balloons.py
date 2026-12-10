@@ -22,9 +22,17 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
+from . import lobes
 from .common import die, dilate, erode, fill_holes, gray, load_rgb, save_mask, save_rgb, tint, write_json
 from . import budget
 from .view import LABEL_GAP, _font, ruler_view, save_view
+
+
+# Small marks cleared beside the text (reading aids, a trailing dot) are flagged only from this share of
+# the balloon's own lettering. Nearly every balloon has a dot or two: on a page of eleven balloons all
+# eleven were flagged, for 5 to 120 px beside 1,900 to 16,700 px of lettering (6% at the very most),
+# and a column where every row is flagged is a column nobody reads. A starting value.
+SMALL_MARKS_SHARE = 0.10
 
 
 def _limit(box, shape, k=1.3):
@@ -253,37 +261,15 @@ def cmd_balloons(a) -> None:
                     info["shape_note"] = (info["shape_note"] + "; " if info.get("shape_note") else "") + f"balloon found on a wider look ({reach}x the text box)"
                     break
         found[r["id"]] = [interior, text, info]
-    # Two or more regions inside ONE balloon (joined balloons, a cloud with two lobes): each
-    # used to get the whole shape, and their English was set on top of each other. Give each
-    # the part of the balloon nearest its own Japanese.
-    ids = [k for k, v in found.items() if not v[2].get("fallback") and v[1].any()]
-    groups: list[list[str]] = []
-    for k in ids:
-        for grp in groups:
-            a0 = found[grp[0]][0]
-            inter = int((a0 & found[k][0]).sum())
-            # the same shape, not a small balloon that happens to lie inside a larger one
-            if inter >= 0.5 * int((a0 | found[k][0]).sum()):
-                grp.append(k)
-                break
-        else:
-            groups.append([k])
-    for grp in groups:
-        if len(grp) < 2:
-            continue
-        union = np.zeros((H, W), bool)
-        for k in grp:
-            union |= found[k][0]
-        dists = np.stack([cv2.distanceTransform((~found[k][1]).astype(np.uint8), cv2.DIST_L2, 3) for k in grp])
-        nearest = dists.argmin(axis=0)
-        for n_, k in enumerate(grp):
-            part = found[k][0] & (nearest == n_)          # a region's part never grows past its own shape
-            nl, labp = cv2.connectedComponents(part.astype(np.uint8), connectivity=4)
-            hit = labp[found[k][1] & part]
-            if len(hit):
-                part = labp == int(np.bincount(hit[hit > 0]).argmax()) if (hit > 0).any() else part
-            found[k][0] = part
-            note = f"shares one balloon with {[x for x in grp if x != k]}: given the part nearest its own text"
+    # Regions whose interiors overlap. Two balloons drawn touching, open where they meet, are one piece
+    # of paper: each region's flood ran through the opening into the other lobe, and English centred in
+    # such a shape sits against its neighbour's. They are cut at the neck (lobes.py). One balloon the
+    # list gave two regions has no neck: each keeps the part nearest its own lettering, and says so.
+    joins, join_marks = lobes.split_shared(g, found)
+    for k, mk in join_marks.items():
+        if mk.get("shares_balloon_with"):
+            note = (f"in ONE balloon with {', '.join(mk['shares_balloon_with'])}, no neck between them: if it is one balloon, "
+                    f"give it one region; as listed, each was given the part nearest its own lettering")
             found[k][2]["shape_note"] = (found[k][2]["shape_note"] + "; " if found[k][2].get("shape_note") else "") + note
     all_text = np.zeros((H, W), bool)
     over_art_all = np.zeros((H, W), bool)
@@ -295,7 +281,8 @@ def cmd_balloons(a) -> None:
             die(f"region {rid} has no box")
         x0, y0, x1, y1 = (int(v) for v in r["box"])
         x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
-        entry = {k: v for k, v in r.items() if k not in ("box",)}
+        entry = {k: v for k, v in r.items() if k not in ("box", "joined_with", "shares_balloon_with", "marks_cleared_px")}
+        entry.update(join_marks.get(rid, {}))     # lobes of a joined balloon name each other, for the steps after this one
         import re as _re
         if r.get("text") and r.get("ja") and not _re.sub(r"[\s…‥・.。、,!?！？ー〜~\-―─]+", "", r["ja"]):
             r = {**r, "text": ""}                 # the source is only dots and marks: nothing to translate
@@ -339,6 +326,7 @@ def cmd_balloons(a) -> None:
         # leftover Japanese. Inside a white balloon, any small dark mark close to the removed
         # text and well clear of the outline is lettering too.
         swept = 0
+        own_px = int(text.sum())                 # the lettering found in the box, before anything beside it is added
         if text.sum() >= 12 and not info.get("fallback") and not info["light_on_dark"] and info["ground"] >= 225:
             nt, labt, stt, _ = cv2.connectedComponentsWithStats(text.astype(np.uint8), connectivity=8)
             hs = sorted(int(stt[i, cv2.CC_STAT_HEIGHT]) for i in range(1, nt) if stt[i, cv2.CC_STAT_AREA] >= 6)
@@ -365,7 +353,10 @@ def cmd_balloons(a) -> None:
             # took the arrows of a diagram. Tight boxes are dealt with before this tool (the read
             # brief) and after it (`mt check`, the second reader).
             if swept:
-                flags.append(f"also cleared {swept} px of small marks beside the text (reading aids, dots): check nothing drawn was taken")
+                entry["marks_cleared_px"] = swept        # the exact count stays in the job for anyone who wants it
+                if swept >= SMALL_MARKS_SHARE * own_px:
+                    flags.append(f"also cleared {swept} px of small marks beside the text, {swept / max(1, own_px):.0%} of the lettering "
+                                 f"itself (reading aids, dots): check nothing drawn was taken")
         info["ink_px"] = int(text.sum())
         tmask = dilate(text, 2.0)
         grow = 3.0 if info["light_on_dark"] else 1.5
@@ -434,8 +425,11 @@ def cmd_balloons(a) -> None:
     write_json(job, a.job)
     for rid, what, flag in rows:
         print(f"  {rid:<6} {what}" + (f"   <-- {flag}" if flag else ""))
+    cuts = lobes.lines(joins)
+    for line in cuts:
+        print(line)
     nflag = sum(1 for _, _, f in rows if f)
-    print(f"{len(rows)} balloon(s), {nflag} flagged; cleaned page -> {a.out}; job -> {a.job}; "
+    print(f"{len(rows)} balloon(s), {nflag} flagged{f', {len(cuts)} joined balloon cut(s)' if cuts else ''}; cleaned page -> {a.out}; job -> {a.job}; "
           f"masks/<id>.text.png and masks/<id>.int.png written")
     if a.letter:
         import argparse

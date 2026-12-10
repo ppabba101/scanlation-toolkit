@@ -20,7 +20,8 @@
 - **Every accept can be undone.** The page, its job file and its inventory as they were are kept under
   `review/versions/`; `review.py revert NOTE` (Undo in the viewer) puts them back, newest first.
 - **An approval belongs to an image.** Approve a page and later accept a fix on it: the approval lapses.
-- **Check findings join the same queue.** What the page's own checks found (lettering that did not fit, an
+- **Check findings join the same queue.** What the page's own checks found (lettering that did not fit, a line
+  the typesetter marked UNDERSIZED beside its source or squeezed below nine-tenths of its width, an
   effect whose letters read out of order, a large leftover, Japanese characters in an English line) arrives as
   *proposed* notes: confirm or dismiss. Nothing is ever fixed on a machine finding alone. A dismissed finding
   does not come back unless the line it was about has been reworded since.

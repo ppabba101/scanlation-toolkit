@@ -333,8 +333,15 @@ English cannot keep without shrinking.
 `"text"` and let the tool choose); force the breaks with `"lines"`; hyphenate one long
 word at a syllable (HOST- / ESS), since a single long word in a tall narrow balloon
 sets the size for the whole balloon; accept smaller type. A word is never broken across
-lines without a hyphen. A person's name or a one-word shout is never hyphenated: set it
-smaller on one line. English is read level: never turn a line sideways to fit a narrow
+lines without a hyphen.
+
+A person's name or a one-word shout goes on ONE line where it fits there at a readable
+size, unsqueezed. Where one line would be undersized (the typesetter prints UNDERSIZED),
+break it ONCE at a syllable boundary with a hyphen: a four-syllable name in a tall
+narrow balloon is set as two lines, `"lines": ["TAKA-", "HASHI"]`. It is never squeezed
+(`"scale_x": 1` holds it at full width) and never delivered undersized.
+
+English is read level: never turn a line sideways to fit a narrow
 balloon; rotate only what the source itself draws on a slant. `letter` marks type
 under 8 px (at a page about 1170 px high) TOO SMALL, and a region that does not fit
 even condensed NOT LETTERED: the source lettering is put back there when the region has

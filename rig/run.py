@@ -459,11 +459,38 @@ class Run:
         if isinstance(ck, dict) and (ck.get("largest_blob_px") or 0) > 150:
             flags.append({"kind": "japanese-left", "by": "check", "say": f"largest leftover {ck.get('largest_blob_px')} px"})
         lt = load(os.path.join(d, "final.png.letter.json"), None)
+        num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None    # noqa: E731
         for r in (lt or {}).get("regions", []) if isinstance(lt, dict) else []:
             if r.get("status") == "overflow":
                 flags.append({"kind": "size", "by": "letter", "region": r.get("id"), "say": "did not fit at its smallest size"})
             if r.get("perspective_note"):
                 flags.append({"kind": "placement", "by": "letter", "region": r.get("id"), "say": "sign set flat on a tilted surface"})
+            # Two things the typesetter prints a warning about and an agent can still deliver: a line far smaller
+            # than the lettering it replaces, and one squeezed in width. The report holds what the first is worked
+            # out from (the typesetter's own UNDERSIZED test, repeated here) and names the second in its "like" text;
+            # a field that states either outright is believed first.
+            if r.get("status") != "set":
+                continue
+            size, glyph, wh = num(r.get("size")), num(r.get("src_glyph")), r.get("shape_wh")
+            sw, sh = (num(wh[0]) or 0, num(wh[1]) or 0) if isinstance(wh, (list, tuple)) and len(wh) == 2 else (0, 0)
+            small = r.get("undersized")
+            if small is None:
+                small = bool(size and glyph and not r.get("rotated")
+                             and (size < 0.5 * glyph or (sh > 2.2 * sw and size < 0.65 * glyph)))
+            sx = next((v for v in (num(r.get(k)) for k in ("squeeze", "sx", "scale_x")) if v), None)
+            if sx is None:
+                m = re.search(r"condensed to (\d+(?:\.\d+)?)% width", str(r.get("like") or ""))
+                sx = float(m.group(1)) if m else None
+            if sx is not None and sx > 1.5:                         # given as a percentage
+                sx /= 100
+            said = []
+            if small:
+                said.append(f"set at {size:g} px where the source lettering was about {glyph:.0f} px (UNDERSIZED)" if size and glyph
+                            else "marked UNDERSIZED by the typesetter")
+            if sx is not None and sx < 0.90:
+                said.append(f"squeezed to {sx:.0%} of its width")
+            if said:
+                flags.append({"kind": "size", "by": "letter", "region": r.get("id"), "say": " and ".join(said)})
         rb = load(os.path.join(d, "work", "readback.json"), None)
         for e in (rb or {}).get("effects", []) if isinstance(rb, dict) else []:
             if e.get("verdict") == "OUT OF ORDER":
