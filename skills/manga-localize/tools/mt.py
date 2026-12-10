@@ -37,8 +37,13 @@ def main() -> None:
     s.add_argument("--boxes", help="inventory.json / regions.json / job.json: draw every box on the page with its id")
     s.set_defaults(fn=view.cmd_grid)
 
-    s = sub.add_parser("crop", help="zoomed crop with page-coordinate rulers; optional mask tint")
+    s = sub.add_parser("crop", help="zoomed crop with page-coordinate rulers; optional mask tint; --rotate to read slanted or sideways lettering level",
+                       epilog="Example: mt crop source.png --box 300,410,520,640 --rotate 20 --out views/aside.png   (an aside that climbs 20 degrees to the right, shown level)")
     s.add_argument("image"); s.add_argument("--box", required=True)
+    s.add_argument("--rotate", type=float, default=0, metavar="DEG",
+                   help="the lettering's own angle, counter-clockwise as a region's \"rotate\" (20 = climbs to the right, 90 = reads up the page, "
+                        "-90 or 270 = reads down the page): the crop is turned back by it so the lettering reads level. The box stays in page "
+                        "pixels; a turned view has labelled corners instead of rulers")
     s.add_argument("--scale", type=float, default=None, help="default: fit ~900px")
     s.add_argument("--tick", type=int, default=None); s.add_argument("--lines", action="store_true")
     s.add_argument("--mask", action="append", help="tint this mask (repeatable)")

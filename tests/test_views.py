@@ -385,3 +385,66 @@ def test_tiles_failed_takes_the_file_check_really_writes(tmp_path):
     r = mt(tmp_path, "tiles", "source.png", "final.png", "--regions", "inventory.json", "--failed", "check.json", "--out", "f.png", "--json", "f.json")
     assert r.returncode == 0, r.stdout + r.stderr
     assert [t["id"] for t in json.load(open(tmp_path / "f.json"))["tiles"]] == ["kept"], r.stdout
+
+
+# ------------------------------------------------------------------------------------------------ crop --rotate
+
+def slanted_page(d, angle):
+    """A page with one line of lettering drawn at `angle` degrees counter-clockwise, a red dot where the line starts
+    and a green dot where it ends. Returns the box of the lettering in page pixels."""
+    from PIL import ImageDraw
+    line = Image.new("RGBA", (420, 60), (0, 0, 0, 0))
+    d2 = ImageDraw.Draw(line)
+    d2.rectangle([60, 22, 360, 38], fill=(0, 0, 0, 255))                 # the line of lettering, as a bar
+    d2.ellipse([8, 18, 32, 42], fill=(230, 0, 0, 255))                   # where a reader starts
+    d2.ellipse([388, 18, 412, 42], fill=(0, 170, 0, 255))                # where a reader ends
+    turned = line.rotate(angle, expand=True, resample=Image.BICUBIC)
+    page = Image.new("RGB", (1000, 1000), "white")
+    page.paste(turned, (300, 300), turned)
+    page.save(d / "page.png")
+    return 300, 300, 300 + turned.size[0], 300 + turned.size[1]
+
+
+def dot(im, which):
+    r, g, b = (im[..., i].astype(int) for i in range(3))
+    sel = (r > 180) & (g < 90) & (b < 90) if which == "red" else (g > 120) & (r < 90) & (b < 90)
+    ys, xs = np.nonzero(sel)
+    assert len(xs) > 30, f"no {which} dot in the view"
+    return float(xs.mean()), float(ys.mean())
+
+
+@pytest.mark.parametrize("angle", [30, 90, -90, 200])
+def test_crop_rotate_turns_lettering_drawn_at_that_angle_level_and_left_to_right(tmp_path, angle):
+    box = slanted_page(tmp_path, angle)
+    r = mt(tmp_path, "crop", "page.png", "--box", ",".join(str(v) for v in box), "--rotate", angle, "--out", "t.png")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "box {},{},{},{}".format(*box) in r.stdout, "the printed box is the page-pixel box that was asked for"
+    assert within_default(tmp_path / "t.png") and f"view {size(tmp_path / 't.png')[0]}x" in r.stdout
+    im = np.asarray(Image.open(tmp_path / "t.png").convert("RGB"))
+    (rx, ry), (gx, gy) = dot(im, "red"), dot(im, "green")
+    assert abs(ry - gy) < 3, "the line of lettering is level in the turned view"
+    assert rx < gx, "and it reads from left to right"
+    plain = mt(tmp_path, "crop", "page.png", "--box", ",".join(str(v) for v in box), "--out", "p.png")
+    assert "turned" not in plain.stdout and "has no rulers" not in plain.stdout
+
+
+def test_a_turned_view_labels_the_box_corners_where_they_land(tmp_path):
+    from mtlib import view
+    img = np.full((600, 800, 3), 255, np.uint8)
+    out, corners = view.turned_view(img, (100, 200, 500, 300), 90, 2.0)
+    # a quarter turn clockwise: the box's bottom-left corner is the view's top-left, its top-left the view's top-right
+    m = view.TURN_MARGIN
+    assert out.size == (200 + 2 * m, 800 + 2 * m)
+    want = [(200 + m, m), (200 + m, 800 + m), (m, 800 + m), (m, m)]          # top-left, top-right, bottom-right, bottom-left of the BOX
+    assert all(abs(c[0] - w[0]) < 1.5 and abs(c[1] - w[1]) < 1.5 for c, w in zip(corners, want)), corners
+    a = np.asarray(out).astype(int)
+    blue = (a[..., 2] > 150) & (a[..., 0] < 60)
+    assert blue[m:m + 3, m:-m].any() and blue[-m - 3:-m, m:-m].any(), "the box is outlined"
+
+
+def test_crop_rotate_is_fitted_to_the_budget_like_any_view(tmp_path):
+    big_page(tmp_path)
+    r = mt(tmp_path, "crop", "page.png", "--box", "0,0,2000,3000", "--rotate", "45", "--scale", "2", "--lines", "--out", "t.png")
+    assert r.returncode == 0 and "REDUCED from 2x" in r.stdout and within_default(tmp_path / "t.png"), r.stdout + r.stderr
+    assert "--tick and --lines are ignored" in r.stdout
+    assert "--rotate" in mt(tmp_path, "crop", "-h").stdout and "Example" in mt(tmp_path, "crop", "-h").stdout

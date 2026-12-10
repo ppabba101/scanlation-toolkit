@@ -77,6 +77,19 @@ line when its heat map is over the budget; look at such a picture through `mt cr
 Not affected: the pictures `secondread` and `readback` send to the reading model. Those go to a model endpoint
 with their own `--scale`, not to the agent's eyes.
 
+## Slanted and sideways lettering: `mt crop --rotate`
+
+Lettering drawn on a slant, or running up or down the page on its side, is easy to misread when it is looked at
+tilted. `mt crop IMAGE --box x0,y0,x1,y1 --rotate DEG` turns the crop so the lettering reads level.
+
+`DEG` is the lettering's own angle, counter-clockwise: 20 for a line that climbs to the right, 90 for one that
+reads up the page, -90 (or 270) for one that reads down it. It is the same number a region's `"rotate"` takes in
+`job.json`, so the angle that makes the view level is the angle to set the English at.
+
+The box is still given and printed in page pixels. A turned view cannot carry page rulers, so it shows the box as
+a blue outline with each corner labelled in page pixels; anything off the page is grey. Read the lettering in the
+turned view and take coordinates from the same crop without `--rotate`.
+
 ## Every region at once: `mt tiles`
 
 The last step of a page is to look at every region up close, and a person reviewing a page wants the same looks.

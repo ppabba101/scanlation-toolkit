@@ -71,7 +71,7 @@ by expanding a variable.
 
 | | command | what it is for |
 |---|---|---|
-| look | `grid`, `crop --box [--mask]`, `sheet a b [c]` | coordinates, zooms with rulers, side-by-sides |
+| look | `grid`, `crop --box [--mask] [--rotate]`, `sheet a b [c]` | coordinates, zooms with rulers (or turned, to read slanted lettering level), side-by-sides |
 | | `tiles SRC FINAL --regions` | every region on numbered sheets, source beside result: the final check, and a reviewer's view |
 | select | `ink --box` | thresholds ink and **numbers the components**; keep/drop by id. `--min-stroke N` keeps brush strokes and drops thin lines; `--tips N` follows frayed stroke tips |
 | | `hollowmask --seed` | a hollow effect (white bodies in a dark outline), one seed point per body |
@@ -124,6 +124,14 @@ handwriting), **sign**, **drawn** (large hand-drawn text that is the point of a
 balloon), **leave** (punctuation-only bursts, logos, anything already in Latin letters,
 with why). Sound effects go under `effects`, each with its `parts` when it is drawn in
 pieces.
+
+Lettering on a slant or on its side is misread when read tilted: `crop --box … --rotate
+DEG` turns the crop so it reads level. DEG is the lettering's own angle,
+counter-clockwise (20 climbs to the right, 90 reads up the page, -90 down it), the same
+number a region's `"rotate"` takes, so the angle that levels the view is the angle to
+set the English at. A turned view has labelled corners, not rulers: read it, then take
+coordinates from the same crop without `--rotate`. Upright characters stacked in a
+column need no turning.
 
 **Lettering or streak?** Compare texture, not shape. Speed lines are thin, ruled and
 clean. A thick mark with the same brush texture as lettering you have already found is

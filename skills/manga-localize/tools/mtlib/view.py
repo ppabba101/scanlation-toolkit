@@ -143,11 +143,71 @@ def cmd_grid(a) -> None:
     save_view(view, a.out, f)
 
 
+TURN_MARGIN = 18                        # white border of a turned view, where the corner coordinates are written
+
+
+def turned_view(img: np.ndarray, box, angle: float, scale: float) -> tuple[Image.Image, list]:
+    """The box turned `angle` degrees clockwise about its centre, so lettering drawn at that angle counter-clockwise
+    (the angle a region's "rotate" would set it at) reads level. The picture is the upright rectangle that holds the
+    turned box, so the page around the box fills its corners; the box is outlined and each of its corners is
+    labelled with its page coordinates. Returns the view and where the four corners landed in it."""
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    rad = np.deg2rad(angle)
+    c, s = abs(np.cos(rad)), abs(np.sin(rad))
+    cw, ch = w * c + h * s, w * s + h * c                       # the turned box's own bounding rectangle, page px
+    centre = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+
+    def matrix(k: float):
+        m = cv2.getRotationMatrix2D(centre, -angle, k)          # OpenCV counts counter-clockwise as positive
+        m[0, 2] += cw * k / 2 - centre[0]
+        m[1, 2] += ch * k / 2 - centre[1]
+        return m
+
+    k = max(scale, 1.0)                                         # turn at full detail, reduce afterwards
+    size = (max(1, int(round(cw * k))), max(1, int(round(ch * k))))
+    out = cv2.warpAffine(img, matrix(k), size, flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(225, 225, 225))
+    if scale < 1:
+        out = cv2.resize(out, (max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
+    mg = TURN_MARGIN
+    canvas = Image.new("RGB", (out.shape[1] + 2 * mg, out.shape[0] + 2 * mg), (255, 255, 255))
+    canvas.paste(Image.fromarray(out), (mg, mg))
+    m = matrix(scale)
+    corners = [(float(m[0, 0] * px + m[0, 1] * py + m[0, 2]) + mg, float(m[1, 0] * px + m[1, 1] * py + m[1, 2]) + mg)
+               for px, py in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+    d = ImageDraw.Draw(canvas)
+    d.line(corners + corners[:1], fill=(0, 90, 220), width=1)
+    f = _font(11)
+    for (vx, vy), (px, py) in zip(corners, ((x0, y0), (x1, y0), (x1, y1), (x0, y1))):
+        label = f"{px},{py}"
+        tw = d.textlength(label, font=f)
+        tx = min(max(2, vx - tw / 2), canvas.size[0] - tw - 2)
+        ty = min(max(1, vy - 14 if vy < canvas.size[1] / 2 else vy + 2), canvas.size[1] - 14)
+        d.text((tx, ty), label, fill=(0, 0, 160), font=f, stroke_width=2, stroke_fill=(255, 255, 255))
+    return canvas, corners
+
+
 def cmd_crop(a) -> None:
     img = load_rgb(a.image)
     x0, y0, x1, y1 = parse_box(a.box, img.shape)
     for i, mpath in enumerate(a.mask or []):
         img = tint(img, load_mask(mpath, img.shape[:2]), TINTS[i % len(TINTS)], a.alpha)
+    turn = float(getattr(a, "rotate", 0) or 0) % 360
+    if turn:
+        rad = np.deg2rad(turn)
+        cw = (x1 - x0) * abs(np.cos(rad)) + (y1 - y0) * abs(np.sin(rad))
+        ch = (x1 - x0) * abs(np.sin(rad)) + (y1 - y0) * abs(np.cos(rad))
+        want = a.scale or max(1.0, min(6.0, round(900 / max(cw, ch), 1)))
+        f = budget.fit(a, cw, ch, want, frame=(2 * TURN_MARGIN, 2 * TURN_MARGIN))
+        view, _ = turned_view(img, (x0, y0, x1, y1), turn, f.scale)
+        print(f"{a.out}: box {x0},{y0},{x1},{y1} turned {turn:g} degrees clockwise at {budget.scale_text(f.scale)}"
+              + (f", {len(a.mask)} mask(s) tinted" if a.mask else "")
+              + f": lettering that climbs {turn:g} degrees counter-clockwise on the page (a region's \"rotate\": {turn:g}) reads level here")
+        save_view(view, a.out, f)
+        print("  A turned view has no rulers" + (" (--tick and --lines are ignored)" if a.tick or a.lines else "")
+              + ": the blue outline is the box and its corners are labelled in page pixels; grey is off the page. "
+                "Read the lettering here, and take coordinates from the same crop without --rotate.")
+        return
     want = a.scale or max(1.0, min(6.0, round(900 / max(x1 - x0, y1 - y0), 1)))
     f = budget.fit(a, x1 - x0, y1 - y0, want)
     view = ruler_view(img[y0:y1, x0:x1], x0, y0, f.scale, a.tick, a.lines)
