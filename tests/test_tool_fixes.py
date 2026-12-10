@@ -157,10 +157,16 @@ def test_a_width_given_in_the_job_is_the_width_the_fit_is_measured_at(tmp_path):
     job(tmp_path, [{"id": "a", "text": words, "font": FACE, "shape": {"box": [100, 20, 300, 280]}, "min_size": 44, "max_size": 44, "scale_x": 0.55}])
     r = mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out.png")
     rep = json.load(open(tmp_path / "out.png.letter.json"))["regions"][0]
-    assert rep["status"] == "set", r.stdout + r.stderr
+    assert rep["status"] == "set" and rep["scale_x"] == 0.55, r.stdout + r.stderr
+    assert "SQUEEZED to 55% width" in r.stdout, "a width under the floor is the job's exception to make, and is called out"
     job(tmp_path, [{"id": "a", "text": words, "font": FACE, "shape": {"box": [100, 20, 300, 280]}, "min_size": 44, "max_size": 44, "scale_x": 1.0}])
     mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out.png")
     assert json.load(open(tmp_path / "out.png.letter.json"))["regions"][0]["status"] == "overflow", "the test needs a line too wide at full width"
+    # with no width given the typesetter stops at 90%: it used to go on to 65%, and this line needs less than that
+    job(tmp_path, [{"id": "a", "text": words, "font": FACE, "shape": {"box": [100, 20, 300, 280]}, "min_size": 44, "max_size": 44, "lines": [words]}])
+    r = mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    rep = json.load(open(tmp_path / "out.png.letter.json"))["regions"][0]
+    assert rep["status"] == "overflow" and rep["shortfall"]["width_needed"] < 0.65 and "90% width" in r.stdout, r.stdout
 
 
 def test_a_style_keeps_its_own_size_limit_and_colour_when_the_region_copies_the_source(tmp_path):

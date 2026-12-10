@@ -479,6 +479,123 @@ def fit_region(r: dict, mask: np.ndarray, font_path: str, S: float) -> dict | No
     return alt if alt is not None else base
 
 
+# How far type may be narrowed. Letterers put the limit at about 90% of a face's own width: at 94% it starts to
+# show, because narrowing thins the upright strokes. The typesetter used to go on to 85%, 75% and 65%.
+SQUEEZE_FLOOR = 0.90
+SQUEEZE_STEPS = (0.95, 0.90)
+
+
+def _worth(sx: float) -> float:
+    """The gain in size that justifies narrowing to sx: three quarters of what the narrowing makes room for."""
+    return 1.0 + 0.75 * (1.0 / sx - 1.0)
+
+
+def fit_text(r: dict, raw: dict, mask: np.ndarray, fpath: str, centred_on):
+    """Every way of fitting ONE wording into a region: centre choice, hyphenating a long word, narrowing the
+    type as far as SQUEEZE_FLOOR. Returns (fit or None, what it was centred on, hyphenation note). `raw` is the
+    region as the job wrote it (what it states itself is not overridden); `mask` is at page scale."""
+    fit = fit_region(r, mask, fpath, 1.0)
+    if centred_on == "source lettering":
+        # centring on the source must not cost legibility: compare with the shape's own centre
+        r_shape = {k: v for k, v in r.items() if k != "center"}
+        alt = fit_region(r_shape, mask, fpath, 1.0)
+        if fit is None and alt is not None:
+            fit, centred_on = alt, "shape (source centre did not fit)"
+        # Where the Japanese sat comes before how large the English can be: a reader
+        # asked for a line "a bit smaller and in the same place" rather than larger
+        # wherever it fits. Give the place up only when holding it would cost a third
+        # of the size, and never when the job names the place itself (center_on).
+        elif fit is not None and alt is not None and not raw.get("center_on") and fit["size"] < 0.7 * alt["size"]:
+            centred_on = (f"shape (source centre would shrink the text from "
+                          f"{round(alt['size'], 1)} to {round(fit['size'], 1)} px)")
+            fit = alt
+    hyph_note = ""
+    free = not raw.get("lines") and "\n" not in r["text"]
+    glyph = (r.get("_like") or {}).get("glyph")
+
+    def hyph_variants(text):
+        """The text with its longest word broken at each allowed place, best first."""
+        words = text.split()
+        long_i = max(range(len(words)), key=lambda i: len(words[i])) if words else -1
+        if long_i < 0 or len(words[long_i]) < 7:
+            return
+        wd = words[long_i]
+        core = wd.rstrip(".,!?~-…")
+        tail = wd[len(core):]
+        for cut in hyphen_points(wd):
+            yield (" ".join(words[:long_i] + [core[:cut] + "-", core[cut:] + tail] + words[long_i + 1:]),
+                   f"   <-- hyphenated {core[:cut]}-{core[cut:]} to gain size: check it reads, or set \"lines\" yourself")
+
+    cur = r                 # the wording being set; carries the hyphenated text once one is taken
+    if free and ((fit is None) or (glyph and fit["size"] < 0.8 * glyph)):
+        # One long word sets the size of a whole narrow balloon. Letterers hyphenate it.
+        # Tried also when nothing fits at all: that case used to skip straight to
+        # condensing, and a three-word line whose long word was wider than the balloon
+        # came out at 7 px where the same line broken by hand set at 11.7.
+        for trial_text, note in hyph_variants(r["text"]):
+            trial = fit_region({**r, "text": trial_text}, mask, fpath, 1.0)
+            if trial is not None and (fit is None or trial["size"] >= 1.12 * fit["size"]):
+                fit, hyph_note, cur = trial, note, {**r, "text": trial_text}
+                break
+    if fit is not None and glyph and "scale_x" not in raw:
+        # Letterers narrow type a little when it would otherwise come out well under the source's
+        # size: 95%, then 90%, and no further. A width is taken only when the size it gains is most
+        # of what the narrowing makes room for.
+        # (A font size of N draws capitals about 0.65 N tall: to stand as tall as the source's
+        # characters the English wants a size near their height.)
+        want, full = 0.9 * glyph, fit["size"]
+        for sx in SQUEEZE_STEPS:
+            if fit["size"] >= want:
+                break
+            trial = fit_region({**cur, "_sx": sx}, mask, fpath, 1.0)
+            if trial is not None and trial["size"] > fit["size"] and trial["size"] >= _worth(sx) * full:
+                trial["sx"] = sx
+                fit = trial
+    elif fit is not None and raw.get("scale_x"):
+        fit["sx"] = float(raw["scale_x"])
+    if fit is None and "scale_x" not in raw:
+        # Nothing fits at full width, whole or hyphenated: narrow the type before giving up, but only
+        # as far as the floor. Each width is tried whole and with the long word broken; 90% is taken
+        # over 95% only for a clear gain. Past the floor the region is reported as not fitting, with
+        # the numbers to reword it by (shortfall), and is not squeezed further: that is the job's call
+        # to make, with "scale_x" on the region.
+        variants = [(r["text"], "")] + (list(hyph_variants(r["text"])) if free else [])
+        for sx in SQUEEZE_STEPS:
+            if fit is not None and (not glyph or fit["size"] >= 0.9 * glyph):
+                break
+            for trial_text, note in variants:
+                trial = fit_region({**r, "text": trial_text, "_sx": sx}, mask, fpath, 1.0)
+                if trial is not None and (fit is None or trial["size"] > 1.06 * fit["size"]):
+                    trial["sx"] = sx
+                    fit, hyph_note = trial, note
+    return fit, centred_on, hyph_note
+
+
+def shortfall(r: dict, raw: dict, mask: np.ndarray, fpath: str) -> dict:
+    """A wording that did not fit, in numbers to reword it by: how much too long it is at min_size, about how
+    many characters that is, and the size it would set at as written. Measured with the fitter itself."""
+    lo = float(r["min_size"])
+    width = float(raw["scale_x"]) if raw.get("scale_x") else SQUEEZE_FLOOR
+    n = sum(1 for ch in r["text"] if not ch.isspace())
+    out = {"min_size": lo, "width": width, "chars": n}
+    small = fit_region({**r, "max_size": lo, "min_size": max(2.0, 0.4 * lo), "_sx": width}, mask, fpath, 1.0)
+    if small is not None:
+        out["fits_at_size"] = round(float(small["size"]), 1)
+
+    def fits(sx: float) -> bool:
+        return fit_region({**r, "max_size": lo, "min_size": lo, "_sx": sx}, mask, fpath, 1.0) is not None
+
+    a, b = 0.3 * width, width                   # a width that fits (if any does), and one that does not
+    if fits(a):
+        for _ in range(7):
+            m = (a + b) / 2
+            a, b = (m, b) if fits(m) else (a, m)
+        out["width_needed"] = math.floor(a * 100) / 100
+        out["over"] = round(width / a - 1, 2)
+        out["cut_chars"] = max(1, math.ceil(n * (1 - a / width)))
+    return out
+
+
 def ground_colours(page_rgb: np.ndarray, where: np.ndarray) -> tuple[tuple, tuple, float]:
     """The lightest and darkest colours of the page behind a piece of lettering, and how dark it
     is on the whole. Over dot tone the 'light' colour is the paper between the dots."""
@@ -790,82 +907,7 @@ def cmd_letter(a) -> None:
             if S != 1.0:
                 mask = cv2.resize(mask.astype(np.uint8), (canvas.size[0], canvas.size[1]), interpolation=cv2.INTER_NEAREST) > 0
             def _fit_text(r, centred_on):
-                """Every way of fitting ONE wording into this region: centre choice, hyphenating a long
-                word, condensing. Returns (fit or None, what it was centred on, hyphenation note)."""
-                fit = fit_region(r, mask_fit, fpath, 1.0)
-                if centred_on == "source lettering":
-                    # centring on the source must not cost legibility: compare with the shape's own centre
-                    r_shape = {k: v for k, v in r.items() if k != "center"}
-                    alt = fit_region(r_shape, mask_fit, fpath, 1.0)
-                    if fit is None and alt is not None:
-                        fit, centred_on = alt, "shape (source centre did not fit)"
-                    # Where the Japanese sat comes before how large the English can be: a reader
-                    # asked for a line "a bit smaller and in the same place" rather than larger
-                    # wherever it fits. Give the place up only when holding it would cost a third
-                    # of the size, and never when the job names the place itself (center_on).
-                    elif fit is not None and alt is not None and not raw.get("center_on") and fit["size"] < 0.7 * alt["size"]:
-                        centred_on = (f"shape (source centre would shrink the text from "
-                                      f"{round(alt['size'], 1)} to {round(fit['size'], 1)} px)")
-                        fit = alt
-                hyph_note = ""
-                free = not raw.get("lines") and "\n" not in r["text"]
-                glyph = (r.get("_like") or {}).get("glyph")
-
-                def hyph_variants(text):
-                    """The text with its longest word broken at each allowed place, best first."""
-                    words = text.split()
-                    long_i = max(range(len(words)), key=lambda i: len(words[i])) if words else -1
-                    if long_i < 0 or len(words[long_i]) < 7:
-                        return
-                    wd = words[long_i]
-                    core = wd.rstrip(".,!?~-…")
-                    tail = wd[len(core):]
-                    for cut in hyphen_points(wd):
-                        yield (" ".join(words[:long_i] + [core[:cut] + "-", core[cut:] + tail] + words[long_i + 1:]),
-                               f"   <-- hyphenated {core[:cut]}-{core[cut:]} to gain size: check it reads, or set \"lines\" yourself")
-
-                cur = r                 # the wording being set; carries the hyphenated text once one is taken
-                if free and ((fit is None) or (glyph and fit["size"] < 0.8 * glyph)):
-                    # One long word sets the size of a whole narrow balloon. Letterers hyphenate it.
-                    # Tried also when nothing fits at all: that case used to skip straight to
-                    # condensing, and a three-word line whose long word was wider than the balloon
-                    # came out at 7 px where the same line broken by hand set at 11.7.
-                    for trial_text, note in hyph_variants(r["text"]):
-                        trial = fit_region({**r, "text": trial_text}, mask_fit, fpath, 1.0)
-                        if trial is not None and (fit is None or trial["size"] >= 1.12 * fit["size"]):
-                            fit, hyph_note, cur = trial, note, {**r, "text": trial_text}
-                            break
-                if fit is not None and glyph and "scale_x" not in raw:
-                    # comic letterers condense type that would otherwise come out far smaller than the
-                    # source: try 85% and 75% width and keep a clear gain
-                    # a font size of N draws capitals about 0.65 N tall: to stand as tall as the
-                    # source's characters the English wants a size near their height
-                    want = 0.9 * glyph
-                    for sx in (0.85, 0.75):
-                        if fit["size"] >= want:
-                            break
-                        trial = fit_region({**cur, "_sx": sx}, mask_fit, fpath, 1.0)
-                        if trial is not None and trial["size"] > 1.12 * fit["size"]:
-                            trial["sx"] = sx
-                            fit = trial
-                elif fit is not None and raw.get("scale_x"):
-                    fit["sx"] = float(raw["scale_x"])
-                if fit is None and "scale_x" not in raw:
-                    # Nothing fits at full width, whole or hyphenated: condense before giving up. A
-                    # region that overflows is left with NO text on the page, which is worse than
-                    # narrow type. Each width is tried whole and with the long word broken; a narrower
-                    # width is taken over a wider one only for a clear gain, and 65% only when
-                    # nothing else fits at all.
-                    variants = [(r["text"], "")] + (list(hyph_variants(r["text"])) if free else [])
-                    for sx in (0.85, 0.75, 0.65):
-                        if fit is not None and (sx == 0.65 or not glyph or fit["size"] >= 0.9 * glyph):
-                            break
-                        for trial_text, note in variants:
-                            trial = fit_region({**r, "text": trial_text, "_sx": sx}, mask_fit, fpath, 1.0)
-                            if trial is not None and (fit is None or trial["size"] > 1.12 * fit["size"]):
-                                trial["sx"] = sx
-                                fit, hyph_note = trial, note
-                return fit, centred_on, hyph_note
+                return fit_text(r, raw, mask_fit, fpath, centred_on)
 
             centred_first = centred_on
             fit, centred_on, hyph_note = _fit_text(r, centred_first)
@@ -880,7 +922,7 @@ def cmd_letter(a) -> None:
                        f"it would set at {round(fit['size'], 1)} px, too small to read" if fit["size"] < 8 else
                        f"it would set at {round(fit['size'], 1)} px against source characters of {want} px" if want and fit["size"] < 0.7 * want else
                        "it needs a word broken with a hyphen" if hyph_note else
-                       f"it needs condensing to {int(fit['sx'] * 100)}% width" if fit.get("sx", 1.0) <= 0.75 else "")
+                       f"the job narrows it to {int(fit['sx'] * 100)}% width" if fit.get("sx", 1.0) < SQUEEZE_FLOOR else "")
                 if why:
                     r2 = {**r, "text": font_safe(raw["text_short"], fpath)}
                     fit2, c2, h2 = _fit_text(r2, centred_first)
@@ -923,8 +965,22 @@ def cmd_letter(a) -> None:
                         put_back = False
                 state_ = ("The source lettering has been PUT BACK so the balloon is not empty" if put_back
                           else "The balloon is EMPTY on the page")
-                report.append({"id": r["id"], "status": "overflow", "put_back": put_back,
-                               "note": f"NOT LETTERED: does not fit at min_size {r['min_size']} even condensed. {state_}: shorten, re-break the lines, widen the shape, or lower min_size"
+                # How far off it is, so the next wording is chosen by a number and not by trial: the
+                # type is not narrowed past the floor to make it fit.
+                sf = shortfall(r, raw, mask_fit, fpath)
+                at = (f"at the {int(sf['width'] * 100)}% width the job gives" if raw.get("scale_x")
+                      else f"even narrowed to {int(SQUEEZE_FLOOR * 100)}% width, the narrowest type is set")
+                how = ""
+                if sf.get("over") is not None:
+                    how += (f" At {sf['min_size']:g} px it is about {sf['over']:.0%} too long for this shape: cut about "
+                            f"{sf['cut_chars']} of its {sf['chars']} characters, or break it differently (\"lines\").")
+                if sf.get("fits_at_size") is not None:
+                    how += f" As written it fits at {sf['fits_at_size']:g} px."
+                if sf.get("width_needed") is not None and not raw.get("scale_x"):
+                    how += (f" The exception, for a line that cannot be reworded: \"scale_x\": {sf['width_needed']:.2f} on this region"
+                            f" (letterers do not go under {SQUEEZE_FLOOR:.2f}).")
+                report.append({"id": r["id"], "status": "overflow", "put_back": put_back, "shortfall": sf,
+                               "note": f"NOT LETTERED: does not fit at min_size {r['min_size']} {at}.{how} {state_}: shorten, re-break the lines, widen the shape, or lower min_size"
                                        + (f"\n             <-- AND {persp_note}" if persp_note else "")})
                 continue
             font = font_at(fpath, fit["size"])
@@ -968,6 +1024,7 @@ def cmd_letter(a) -> None:
                            "slack": fit["slack"], "font": os.path.basename(fpath),
                            "centred_on": centred_on or "shape", "offset_from_shape_centre": off,
                            "like": like_note + (f", condensed to {int(fit['sx'] * 100)}% width" if fit.get("sx", 1.0) != 1.0 else ""),
+                           "scale_x": round(float(fit.get("sx", 1.0)), 2),
                            "off_centre": bool(off_centre and not centred_on), "hyphenated": hyph_note,
                            "wording": ("text_short" if short_note.startswith("   [text_short") else "text") if raw.get("text_short") else None, "short_note": short_note,
                            "role": raw.get("font", r.get("font")), "style": st_key,
@@ -1001,6 +1058,11 @@ def cmd_letter(a) -> None:
                 line += rep["hyphenated"]
             if rep.get("short_note"):
                 line += rep["short_note"]
+            if rep.get("scale_x", 1.0) < SQUEEZE_FLOOR - 1e-6:
+                line += (f"   <-- SQUEEZED to {rep['scale_x']:.0%} width by the job's \"scale_x\": under the {SQUEEZE_FLOOR:.0%} floor"
+                         f" letterers hold, and it shows as thin upright strokes. An exception: look at it, and reword if you can.")
+            elif rep.get("scale_x", 1.0) < 1.0:
+                line += f"   [narrowed to {rep['scale_x']:.0%} width]"
             if rep.get("off_centre"):
                 line += f"   <-- OFF-CENTRE in its shape by {rep['offset_from_shape_centre']} px: check the shape, or set center_on"
             elif rep.get("centred_on") != "shape":

@@ -50,7 +50,8 @@ replaced. `letter` prints a NOTE for it. In a style sheet that is a style of its
 
 What NOT to decide from: the English you wrote (an exclamation mark does not make a line
 `shout`; the source's weight does), or how much room there is (a tight balloon is solved
-by rewording, hyphenating and condensing, not by a thinner face).
+by rewording and hyphenating, not by a thinner face; the typesetter narrows type to 90% of
+its width at most, and reports a line that needs more as not fitting).
 
 Weight is relative. Japanese pages differ in how heavy their ordinary dialogue is: compare
 a balloon with the other balloons ON ITS PAGE, not with a memory of another page.

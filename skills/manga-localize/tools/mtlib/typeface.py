@@ -20,6 +20,7 @@ job that has not changed:
   1  Pillow's own layout: no GPOS kerning without Raqm, whole-pixel advances
   2  this module: the face's pair kerning, exact advances, identical with or without Raqm
   3  the plain-stroke I inside words, in a face that carries one on its lowercase key (see capital_i)
+  4  type is narrowed to 90% of its width at most (it was 85%, 75%, then 65%); past that a region does not fit
 """
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ import re
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-TYPESETTER_VERSION = 3
+TYPESETTER_VERSION = 4
 
 _FONT_CACHE: dict = {}
 _FACES: dict = {}

@@ -286,9 +286,16 @@ sets the size for the whole balloon; accept smaller type. A word is never broken
 lines without a hyphen. A person's name or a one-word shout is never hyphenated: set it
 smaller on one line. English is read level: never turn a line sideways to fit a narrow
 balloon; rotate only what the source itself draws on a slant. `letter` marks type
-under 8 px (at a page about 1170 px high) TOO SMALL, and a region that does not fit
-even condensed NOT LETTERED: the source lettering is put back there when the region has
-`"like"`, and the region is left empty when it has not. So read `letter`'s last line
+under 8 px (at a page about 1170 px high) TOO SMALL. It narrows type to 95% or 90% of
+its width when that is what a line needs, and no further: narrower than that the
+upright strokes thin and the line looks squeezed. A region that does not fit at 90% is
+NOT LETTERED, and its line says how far off it is: about what share too long at
+`min_size`, about how many characters to cut, and the size the wording would set at as
+written. Reword by those numbers. The
+source lettering is put back there when the region has `"like"`, and the region is left
+empty when it has not. The one exception is yours to state, on that region only, for a
+line that truly cannot be reworded (a name, a title): `"scale_x": 0.85`. `letter` sets
+it and prints SQUEEZED beside it; a `scale_x` in `defaults` or a style is ignored. So read `letter`'s last line
 after every run, and after any change of style or face re-run it on every page. A
 region that still does not fit is reported for review; it is never boxed.
 

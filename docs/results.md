@@ -82,7 +82,7 @@ by sampling and are the reason the review loop exists.
 | Defect | How often | What catches it now |
 |---|---|---|
 | A sound effect's English letters laid along the Japanese reading path, so it reads scrambled (STOMP as OTS / OMP) | 1 of 48 effects checked after it was found | `mt readback`: 1 true flag, 0 false on those 48 |
-| Lettering squeezed or stretched to fit a narrow balloon | seen on sampled pages | a brief rule; nothing automatic |
+| Lettering squeezed or stretched to fit a narrow balloon | seen on sampled pages | squeezed type now has a floor: the typesetter narrows a line to 90% of its width at most (it used to go to 65%) and reports a line that needs more as not fitting, with how much to cut. Tried on drawn test pages only; the pages of the long run were set before the floor. Stretched lettering is still a brief rule with nothing automatic |
 | The same sign or sound effect worded or set differently by agents working apart | 14 lines, 4 treatments and 3 effects over the 46 pages whose job files were still on disk when the audit ran | the series glossary, `rig/audit.py`, a review rule |
 | Source lettering left behind, or art smeared where it was removed | seen; rate unknown | `mt check` flags a leftover, but on large pages it flagged 498 pages and the largest six looked at were all correctly restored art. It is a pointer, not a verdict |
 | Small hand-written asides redrawn badly by the image model | consistent | typeset them in the `hand` face instead |

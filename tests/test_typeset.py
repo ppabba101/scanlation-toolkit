@@ -277,3 +277,85 @@ def test_a_face_with_no_plain_i_is_left_alone_and_said_once(tmp_path):
     job(tmp_path, [{"id": "a", "text": "I'm sure I'd know", "shape": {"box": [20, 20, 380, 140]}}])   # nothing here wants a plain I
     r = mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out.png")
     assert "has no plain-stroke I" not in r.stdout
+
+
+# ------------------------------------------------------------------------------------------------ the squeeze floor
+
+WORD, SIZE = "INCONTROVERTIBLE", 20
+
+
+def one_line_box(share, text=WORD, size=SIZE, margin=5):
+    """A box that holds one line and no second one, whose usable width is `share` of the line's own width."""
+    usable = int(typeface.face(NEUE).width(text, size) * share)
+    return [20, 20, 20 + usable + 2 * margin, 20 + int(size * 1.5) + 2 * margin]
+
+
+def one_word(d, share, text=WORD, **region):
+    job(d, [{"id": "a", "text": text, "shape": {"box": one_line_box(share, text)}, "min_size": SIZE, "max_size": SIZE, **region}])
+    r = mt(d, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    return json.load(open(d / "out.png.letter.json"))["regions"][0], r.stdout + r.stderr
+
+
+def test_type_is_narrowed_to_ninety_percent_and_no_further(tmp_path):
+    """The fitter went on to 85%, 75% and 65% width. Letterers stop at about 90%: past it the strokes thin visibly."""
+    rep, out = one_word(tmp_path, 1.02)
+    assert rep["status"] == "set" and rep["scale_x"] == 1.0
+    rep, out = one_word(tmp_path, 0.97)
+    assert rep["status"] == "set" and rep["scale_x"] == 0.95 and "[narrowed to 95% width]" in out, out
+    rep, out = one_word(tmp_path, 0.92)
+    assert rep["status"] == "set" and rep["scale_x"] == 0.90, out
+    for share in (0.88, 0.84, 0.78, 0.70, 0.62):          # each of these used to be squeezed in
+        rep, out = one_word(tmp_path, share)
+        assert rep["status"] == "overflow" and "NOT LETTERED" in out, (share, out)
+
+
+def test_a_line_that_does_not_fit_says_by_how_much(tmp_path):
+    rep, out = one_word(tmp_path, 0.80)
+    sf = rep["shortfall"]
+    assert rep["status"] == "overflow"
+    assert sf["min_size"] == SIZE and sf["chars"] == len(WORD) and 0.76 <= sf["width_needed"] <= 0.80, sf
+    assert 0.11 <= sf["over"] <= 0.19 and sf["cut_chars"] in (2, 3) and sf["fits_at_size"] < SIZE, sf
+    assert f"cut about {sf['cut_chars']} of its {len(WORD)} characters" in out and f"fits at {sf['fits_at_size']:g} px" in out, out
+    assert f"\"scale_x\": {sf['width_needed']:.2f}" in out, out
+    # the numbers hold: that many characters shorter it sets, at the size the report gave it sets as written
+    letters = "M" * 14
+    rep, _ = one_word(tmp_path, 0.75, text=letters)
+    cut = rep["shortfall"]["cut_chars"]
+    box = one_line_box(0.75, letters)
+    job(tmp_path, [{"id": "a", "text": letters[cut:], "shape": {"box": box}, "min_size": SIZE, "max_size": SIZE},
+                   {"id": "b", "text": letters[cut - 2:], "shape": {"box": box}, "min_size": SIZE, "max_size": SIZE},
+                   {"id": "c", "text": letters, "shape": {"box": box}, "min_size": rep["shortfall"]["fits_at_size"], "max_size": SIZE}])
+    got = {x["id"]: x for x in letter_here(tmp_path)["regions"]}
+    assert got["a"]["status"] == "set" and got["a"]["scale_x"] >= 0.90, got["a"]
+    assert got["b"]["status"] == "overflow"
+    assert got["c"]["status"] == "set" and got["c"]["size"] == rep["shortfall"]["fits_at_size"], got["c"]
+
+
+def test_a_region_may_state_a_narrower_width_itself_and_is_flagged(tmp_path):
+    """The exception: a width written on the region is honoured, and the report calls it out."""
+    rep, out = one_word(tmp_path, 0.80)
+    width = rep["shortfall"]["width_needed"]
+    rep, out = one_word(tmp_path, 0.80, scale_x=width)
+    assert rep["status"] == "set" and rep["scale_x"] == width and "SQUEEZED to" in out and "floor" in out, out
+    job(tmp_path, [{"id": "a", "text": WORD, "shape": {"box": one_line_box(0.80)}}], defaults={"font": "ComicNeue-Bold.ttf", "min_size": SIZE, "max_size": SIZE, "fill": "#111", "line_spacing": 1.14, "margin": 5, "scale_x": 0.7})
+    r = mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    assert json.load(open(tmp_path / "out.png.letter.json"))["regions"][0]["status"] == "overflow", "a page-wide default must not lower the floor: " + r.stdout
+
+
+def test_text_sized_from_its_source_is_not_narrowed_past_the_floor_to_gain_size(tmp_path):
+    """Where the English comes out smaller than the source characters the fitter narrows it to win size back."""
+    src = np.full((300, 400, 3), 255, np.uint8)
+    for k in range(4):                                   # a column of four 34 px characters, as vertical Japanese sits
+        src[40 + k * 44: 74 + k * 44, 183:217] = 0
+    like = (src[..., 0] < 128).astype(np.uint8) * 255
+    Image.fromarray(src).save(tmp_path / "source.png")
+    Image.fromarray(like).save(tmp_path / "like.png")
+    seen = []
+    for half in (34, 40, 46, 52, 58):
+        job(tmp_path, [{"id": "a", "text": "Understood. We leave at dawn.", "like": "like.png",
+                        "shape": {"box": [200 - half, 20, 200 + half, 240]}}], source="source.png",
+            defaults={"font": "ComicNeue-Bold.ttf", "min_size": 7, "fill": "#111", "line_spacing": 1.14, "margin": 5})
+        rep = letter_here(tmp_path)["regions"][0]
+        assert rep["status"] == "set" and rep["scale_x"] >= 0.90, rep
+        seen.append(rep["scale_x"])
+    assert min(seen) < 1.0, f"the test needs a balloon where narrowing is taken: {seen}"

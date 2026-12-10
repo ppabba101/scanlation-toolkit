@@ -76,7 +76,8 @@ scope: leave them as they are. Run the tools from the page folder.
      If you have a shorter wording ready, give it as `"text_short"` beside `"text"` and
      let the tool decide: it sets the full line first and takes the short one only when
      the full line does not fit, would be under 8 px or well under the source's size,
-     or needs a word hyphenated or squeezed to 75% width. The report line says which
+     or needs a word hyphenated. Type is narrowed to 90% of its width at most; a line
+     that needs more than that does not fit. The report line says which
      wording was used and why. `letter` marks anything under 8 px (at a page about
      1170 px high) TOO SMALL: those must be shortened, they are unreadable in print.
      A word is never broken across lines without a hyphen; a person's name or a
