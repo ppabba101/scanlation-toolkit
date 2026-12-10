@@ -74,10 +74,14 @@ scope: leave them as they are. Run the tools from the page folder.
    - text left behind at a balloon edge: tighten that box to the text, add `"cut": true`;
    - an outline painted red: the box takes in outline, tighten it;
    - English too small or breaking badly: shorten the line, or set `"lines": [...]`.
+     `mt capacity work/clean.png --job job.json` says how many characters each balloon holds
+     at its size, so the shorter wording is chosen by a number (it is a rough one, and
+     never a reason to drop meaning).
      If you have a shorter wording ready, give it as `"text_short"` beside `"text"` and
      let the tool decide: it sets the full line first and takes the short one only when
      the full line does not fit, would be under 8 px or well under the source's size,
-     or needs a word hyphenated or squeezed to 75% width. The report line says which
+     or needs a word hyphenated. Type is narrowed to 90% of its width at most; a line
+     that needs more than that does not fit. The report line says which
      wording was used and why. `letter` marks anything under 8 px (at a page about
      1170 px high) TOO SMALL: those must be shortened, they are unreadable in print.
      A word is never broken across lines without a hyphen.

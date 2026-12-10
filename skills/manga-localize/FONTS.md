@@ -50,7 +50,8 @@ replaced. `letter` prints a NOTE for it. In a style sheet that is a style of its
 
 What NOT to decide from: the English you wrote (an exclamation mark does not make a line
 `shout`; the source's weight does), or how much room there is (a tight balloon is solved
-by rewording, hyphenating and condensing, not by a thinner face).
+by rewording and hyphenating, not by a thinner face; the typesetter narrows type to 90% of
+its width at most, and reports a line that needs more as not fitting).
 
 Weight is relative. Japanese pages differ in how heavy their ordinary dialogue is: compare
 a balloon with the other balloons ON ITS PAGE, not with a memory of another page.
@@ -70,9 +71,14 @@ a page's job then names a style, not a font:
 ```
 
 `letter` reads `styles.json` from the job's folder or the folder above it, applies the
-style's settings (the region's own keys still win), and prints a NOTE for a style that is
-not in the sheet, for a region with no style while a sheet exists, and for a font given by
-file name. Rules for the sheet, the same as for the glossary:
+style's settings (the region's own keys still win), and prints a NOTE for a region with no
+style while a sheet exists and for a font given by file name. A style a region names that
+is in no sheet it can find is an **error**: `letter` stops before setting anything and
+prints where it looked. It never sets such a region in a default face, because the same
+job would then give a different page in a folder that has the sheet and in one that has
+not. So a page folder copied or moved takes its `styles.json` with it. The letter report
+(`final.png.letter.json`, `"style_sheets"`) records which sheet was read and its digest.
+Rules for the sheet, the same as for the glossary:
 
 - Read it before lettering. Use it. Add a style when you meet lettering it does not cover.
 - NEVER change an existing style: other pages are already set in it. If one is wrong, say
@@ -145,3 +151,19 @@ the job or in `styles.json`. To change it everywhere: edit the role's list in
 is picked up by the `dialogue`, `shout`, `heavy` and `thought` roles ahead of the bundled
 faces when its file names match the patterns in that list; its licence is yours to keep to,
 and it must not be committed.
+
+A face is set with its own pair kerning, read from the font file (its GPOS `kern` feature, or
+the older `kern` table). `letter` prints which it found for each face, or `none` for a face
+that carries no kerning: such a face is set letter by letter at its plain advances, which is
+what its designer shipped. Ligatures and contextual alternates are not applied.
+
+**The capital I.** In all-capitals lettering the I with a bar at top and foot belongs to the
+pronoun "I", its contractions and acronyms only; every other word takes the plain stroke.
+Faces made for comic lettering carry both: the barred form on the capital key, the plain
+stroke on the lowercase key. `letter` reads a face's glyphs to see whether it is built that
+way and, if so, follows the convention without anything in the job (SKILL.md, "What the
+typesetter does with the face"). None of the bundled faces is built that way. Comic Neue,
+Comic Relief, Sriracha, Chewy and Lilita One have a barred capital I and no plain one, so
+dialogue set in them has a bar on every I, and `letter` prints a NOTE saying so; the fix is
+a lettering face you are licensed to use, dropped into `fonts/`, not an edited glyph. A plain
+stroke that a face keeps somewhere else (a stylistic alternate, the bar key) is not used.

@@ -18,7 +18,9 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from . import typeface
 from .common import die, erode, load_mask, load_rgb, parse_color, save_rgb, write_json
+from .typeface import font_at  # noqa: F401  (surface.py and the tests reach it as letter.font_at)
 
 SKILL_FONTS = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "..", "fonts"))
 FONT_DIRS = [SKILL_FONTS, os.path.expanduser("~/Library/Fonts"), "/Library/Fonts",
@@ -139,7 +141,6 @@ def find_font(name: str, job_fonts: dict, base_dir: str) -> str:
     return ""
 
 
-_FONT_CACHE: dict = {}
 _CMAP_CACHE: dict = {}
 # what to draw instead when a font has no glyph for a character
 _SUBST = {"—": "--", "―": "--", "–": "-", "…": "...", "〜": "~", "～": "~", "！": "!", "？": "?", "♪": "~", "’": "'", "‘": "'", "“": '"', "”": '"'}
@@ -163,13 +164,6 @@ def font_safe(text: str, path: str) -> str:
     if not cmap:
         return text
     return "".join(ch if (ord(ch) in cmap or ch in " \n") else _SUBST.get(ch, ch) for ch in text)
-
-
-def font_at(path: str, size: float) -> ImageFont.FreeTypeFont:
-    key = (path, round(size, 2))
-    if key not in _FONT_CACHE:
-        _FONT_CACHE[key] = ImageFont.truetype(path, size)
-    return _FONT_CACHE[key]
 
 
 def shape_mask(shape: dict, page_shape, base_dir: str) -> np.ndarray:
@@ -226,6 +220,14 @@ def _breaks(words: list[str]):
                     yield lines
 
 
+def _caps(r: dict, text: str, font_path: str) -> str:
+    """The text as this region sets it: as written when "caps" is false; otherwise upper-cased, and in a face
+    that keeps a plain-stroke I on its lowercase key, with that I inside words (typeface.py, the capital I)."""
+    if not r.get("caps", True):
+        return text
+    return typeface.set_caps(text, font_path, r.get("_acronyms", typeface.ACRONYMS), bool(r.get("plain_i", True)))
+
+
 def _half_widths(mask: np.ndarray, cx: int) -> np.ndarray:
     """For each row, the widest run centred on cx that stays inside the mask."""
     h, w = mask.shape
@@ -259,11 +261,19 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
         if xs.min() <= c <= xs.max() and inner[:, c].any():
             cxs.append(c)
     hw_cache = {c: _half_widths(inner, c) for c in cxs}
-    text = r["text"].upper() if r.get("caps", True) else r["text"]
+    text = _caps(r, r["text"], font_path)
     forced = r.get("lines") or (text.split("\n") if "\n" in text else None)
-    if forced and r.get("caps", True):
-        forced = [ln.upper() for ln in forced]
+    if forced:
+        forced = _caps(r, "\n".join(forced), font_path).split("\n")
     words = text.split()
+    # Widths come from the font file (advances and pair kerning), at size 1: each wrap and each word is measured
+    # once here and multiplied by the size below. Asking Pillow for every line at every size was nine tenths of
+    # the run, and its answer depended on the machine's text layout library.
+    face = typeface.face(font_path)
+    wraps = [forced] if forced else list(_breaks(words))
+    wrap_units = [[face.units(ln) for ln in lines] for lines in wraps]
+    word_units = [face.units(w_) for w_ in words]
+    gap_units = [0.0] + [face.join(words[i - 1], words[i]) for i in range(1, len(words))]   # the space before word i, kerned
     stroke = (r.get("stroke") or {}).get("width", 0) * S
     size = r["max_size"] * S
     step = max(0.5, 0.5 * S)
@@ -287,8 +297,8 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
         # passed at the same size. In a tall narrow balloon that is the break a letterer uses, and
         # the tool set such lines at 7 px where breaks set by hand reached 11.7.
         best = over = None
-        for lines in ([forced] if forced else _breaks(words)):
-            widths = [font.getlength(ln) * sx + 2 * stroke for ln in lines]
+        for lines, units in zip(wraps, wrap_units):
+            widths = [u * size * sx + 2 * stroke for u in units]
             block_h = cap_h + (len(lines) - 1) * line_h
             for cx in cxs:
                 hw = hw_cache[cx]
@@ -318,7 +328,7 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
                             if best is None or score > best["score"]:
                                 best = cand
                         elif over is None or score > over["score"]:
-                            over = cand
+                            over = {**cand, "over_cap": True}
                         break  # smallest workable vertical offset for this wrap and position
         # Wraps cut to the balloon's own shape. The wraps above give every line about the same
         # width, so in a round balloon the first and last lines hit the curve and the whole
@@ -326,8 +336,7 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
         # has at that line's height: short at the top and bottom, long in the middle, as a
         # letterer breaks it.
         if not forced and len(words) >= 5:
-            wl = {w_: font.getlength(w_) * sx for w_ in set(words)}
-            space = font.getlength(" ") * sx
+            k_ = size * sx
             for cx in cxs:
                 hw = hw_cache[cx]
                 for off in offsets:
@@ -345,7 +354,7 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
                                 avail = 2 * int(hw[y_a: y_b + 1].min()) - 2 * stroke
                                 cur, wsum = [], 0.0
                                 while wi < len(words):
-                                    add = wl[words[wi]] + (space if cur else 0.0)
+                                    add = (word_units[wi] + (gap_units[wi] if cur else 0.0)) * k_
                                     if wsum + add > avail * fill:
                                         break
                                     if cur and len(words) - wi <= (L - i - 1):   # keep a word for every line left
@@ -373,7 +382,7 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
                                 if best is None or score > best["score"]:
                                     best = cand
                             elif over is None or score > over["score"]:
-                                over = cand
+                                over = {**cand, "over_cap": True}
                             found = True
                             break
                     if found:
@@ -470,6 +479,123 @@ def fit_region(r: dict, mask: np.ndarray, font_path: str, S: float) -> dict | No
     return alt if alt is not None else base
 
 
+# How far type may be narrowed. Letterers put the limit at about 90% of a face's own width: at 94% it starts to
+# show, because narrowing thins the upright strokes. The typesetter used to go on to 85%, 75% and 65%.
+SQUEEZE_FLOOR = 0.90
+SQUEEZE_STEPS = (0.95, 0.90)
+
+
+def _worth(sx: float) -> float:
+    """The gain in size that justifies narrowing to sx: three quarters of what the narrowing makes room for."""
+    return 1.0 + 0.75 * (1.0 / sx - 1.0)
+
+
+def fit_text(r: dict, raw: dict, mask: np.ndarray, fpath: str, centred_on):
+    """Every way of fitting ONE wording into a region: centre choice, hyphenating a long word, narrowing the
+    type as far as SQUEEZE_FLOOR. Returns (fit or None, what it was centred on, hyphenation note). `raw` is the
+    region as the job wrote it (what it states itself is not overridden); `mask` is at page scale."""
+    fit = fit_region(r, mask, fpath, 1.0)
+    if centred_on == "source lettering":
+        # centring on the source must not cost legibility: compare with the shape's own centre
+        r_shape = {k: v for k, v in r.items() if k != "center"}
+        alt = fit_region(r_shape, mask, fpath, 1.0)
+        if fit is None and alt is not None:
+            fit, centred_on = alt, "shape (source centre did not fit)"
+        # Where the Japanese sat comes before how large the English can be: a reader
+        # asked for a line "a bit smaller and in the same place" rather than larger
+        # wherever it fits. Give the place up only when holding it would cost a third
+        # of the size, and never when the job names the place itself (center_on).
+        elif fit is not None and alt is not None and not raw.get("center_on") and fit["size"] < 0.7 * alt["size"]:
+            centred_on = (f"shape (source centre would shrink the text from "
+                          f"{round(alt['size'], 1)} to {round(fit['size'], 1)} px)")
+            fit = alt
+    hyph_note = ""
+    free = not raw.get("lines") and "\n" not in r["text"]
+    glyph = (r.get("_like") or {}).get("glyph")
+
+    def hyph_variants(text):
+        """The text with its longest word broken at each allowed place, best first."""
+        words = text.split()
+        long_i = max(range(len(words)), key=lambda i: len(words[i])) if words else -1
+        if long_i < 0 or len(words[long_i]) < 7:
+            return
+        wd = words[long_i]
+        core = wd.rstrip(".,!?~-…")
+        tail = wd[len(core):]
+        for cut in hyphen_points(wd):
+            yield (" ".join(words[:long_i] + [core[:cut] + "-", core[cut:] + tail] + words[long_i + 1:]),
+                   f"   <-- hyphenated {core[:cut]}-{core[cut:]} to gain size: check it reads, or set \"lines\" yourself")
+
+    cur = r                 # the wording being set; carries the hyphenated text once one is taken
+    if free and ((fit is None) or (glyph and fit["size"] < 0.8 * glyph)):
+        # One long word sets the size of a whole narrow balloon. Letterers hyphenate it.
+        # Tried also when nothing fits at all: that case used to skip straight to
+        # condensing, and a three-word line whose long word was wider than the balloon
+        # came out at 7 px where the same line broken by hand set at 11.7.
+        for trial_text, note in hyph_variants(r["text"]):
+            trial = fit_region({**r, "text": trial_text}, mask, fpath, 1.0)
+            if trial is not None and (fit is None or trial["size"] >= 1.12 * fit["size"]):
+                fit, hyph_note, cur = trial, note, {**r, "text": trial_text}
+                break
+    if fit is not None and glyph and "scale_x" not in raw:
+        # Letterers narrow type a little when it would otherwise come out well under the source's
+        # size: 95%, then 90%, and no further. A width is taken only when the size it gains is most
+        # of what the narrowing makes room for.
+        # (A font size of N draws capitals about 0.65 N tall: to stand as tall as the source's
+        # characters the English wants a size near their height.)
+        want, full = 0.9 * glyph, fit["size"]
+        for sx in SQUEEZE_STEPS:
+            if fit["size"] >= want:
+                break
+            trial = fit_region({**cur, "_sx": sx}, mask, fpath, 1.0)
+            if trial is not None and trial["size"] > fit["size"] and trial["size"] >= _worth(sx) * full:
+                trial["sx"] = sx
+                fit = trial
+    elif fit is not None and raw.get("scale_x"):
+        fit["sx"] = float(raw["scale_x"])
+    if fit is None and "scale_x" not in raw:
+        # Nothing fits at full width, whole or hyphenated: narrow the type before giving up, but only
+        # as far as the floor. Each width is tried whole and with the long word broken; 90% is taken
+        # over 95% only for a clear gain. Past the floor the region is reported as not fitting, with
+        # the numbers to reword it by (shortfall), and is not squeezed further: that is the job's call
+        # to make, with "scale_x" on the region.
+        variants = [(r["text"], "")] + (list(hyph_variants(r["text"])) if free else [])
+        for sx in SQUEEZE_STEPS:
+            if fit is not None and (not glyph or fit["size"] >= 0.9 * glyph):
+                break
+            for trial_text, note in variants:
+                trial = fit_region({**r, "text": trial_text, "_sx": sx}, mask, fpath, 1.0)
+                if trial is not None and (fit is None or trial["size"] > 1.06 * fit["size"]):
+                    trial["sx"] = sx
+                    fit, hyph_note = trial, note
+    return fit, centred_on, hyph_note
+
+
+def shortfall(r: dict, raw: dict, mask: np.ndarray, fpath: str) -> dict:
+    """A wording that did not fit, in numbers to reword it by: how much too long it is at min_size, about how
+    many characters that is, and the size it would set at as written. Measured with the fitter itself."""
+    lo = float(r["min_size"])
+    width = float(raw["scale_x"]) if raw.get("scale_x") else SQUEEZE_FLOOR
+    n = sum(1 for ch in r["text"] if not ch.isspace())
+    out = {"min_size": lo, "width": width, "chars": n}
+    small = fit_region({**r, "max_size": lo, "min_size": max(2.0, 0.4 * lo), "_sx": width}, mask, fpath, 1.0)
+    if small is not None:
+        out["fits_at_size"] = round(float(small["size"]), 1)
+
+    def fits(sx: float) -> bool:
+        return fit_region({**r, "max_size": lo, "min_size": lo, "_sx": sx}, mask, fpath, 1.0) is not None
+
+    a, b = 0.3 * width, width                   # a width that fits (if any does), and one that does not
+    if fits(a):
+        for _ in range(7):
+            m = (a + b) / 2
+            a, b = (m, b) if fits(m) else (a, m)
+        out["width_needed"] = math.floor(a * 100) / 100
+        out["over"] = round(width / a - 1, 2)
+        out["cut_chars"] = max(1, math.ceil(n * (1 - a / width)))
+    return out
+
+
 def ground_colours(page_rgb: np.ndarray, where: np.ndarray) -> tuple[tuple, tuple, float]:
     """The lightest and darkest colours of the page behind a piece of lettering, and how dark it
     is on the whole. Over dot tone the 'light' colour is the paper between the dots."""
@@ -507,16 +633,14 @@ def resolve_colours(r: dict, page_rgb: np.ndarray, where: np.ndarray) -> dict:
 
 
 def _draw_lines(lines, font, fill, stroke, line_h, tracking=0.0, jitter=None):
-    """Render lines centred on a transparent layer; returns (layer, ink bbox)."""
+    """Render lines centred on a transparent layer. Every letter is placed by typeface.py (the face's advances
+    and pair kerning), so the layer is as wide as the fit measured it."""
     sw = int(round((stroke or {}).get("width", 0)))
     sf = parse_color((stroke or {}).get("color", "#fff")) if stroke else None
     asc, desc = font.getmetrics()
-    widths = []
-    for ln in lines:
-        if tracking or jitter:
-            widths.append(sum(font.getlength(c) for c in ln) + tracking * max(0, len(ln) - 1))
-        else:
-            widths.append(font.getlength(ln))
+    face = typeface.face(font.path)
+    pens = [face.pen(ln, font.size, tracking) for ln in lines]
+    widths = [w for _, w in pens]
     pad = int(sw * 2 + font.size * 0.6 + 8)
     W = int(max(widths) + 2 * pad)
     Hh = int(asc + desc + line_h * (len(lines) - 1) + 2 * pad)
@@ -525,38 +649,32 @@ def _draw_lines(lines, font, fill, stroke, line_h, tracking=0.0, jitter=None):
     rng = random.Random((jitter or {}).get("seed", 1))
     for i, ln in enumerate(lines):
         base = pad + asc + i * line_h
-        if tracking or jitter:
-            x = (W - widths[i]) / 2
-            for c in ln:
-                cw = font.getlength(c)
-                if jitter and c.strip():
-                    rot = rng.uniform(-1, 1) * jitter.get("rotate", 0)
-                    dy = rng.uniform(-1, 1) * jitter.get("dy", 0) * font.size
-                    sc = 1 + rng.uniform(-1, 1) * jitter.get("scale", 0)
-                    f2 = font_at(font.path, font.size * sc)
-                    g = Image.new("RGBA", (int(cw * 2 + pad * 2), int(font.size * 2.4 + pad * 2)), (0, 0, 0, 0))
-                    gd = ImageDraw.Draw(g)
-                    gd.text((g.size[0] / 2, g.size[1] / 2), c, font=f2, fill=fill + (255,), anchor="mm",
-                            stroke_width=sw, stroke_fill=(sf + (255,)) if sf else None)
-                    g = g.rotate(rot, resample=Image.BICUBIC)
-                    cap = font.getbbox("H", anchor="ls")
-                    mid_y = base + (cap[1] + cap[3]) / 2 + dy
-                    layer.alpha_composite(g, (int(round(x + cw / 2 - g.size[0] / 2)), int(round(mid_y - g.size[1] / 2))))
-                else:
-                    d.text((x, base), c, font=font, fill=fill + (255,), anchor="ls", stroke_width=sw,
-                           stroke_fill=(sf + (255,)) if sf else None)
-                x += cw + tracking
-        else:
-            d.text((W / 2, base), ln, font=font, fill=fill + (255,), anchor="ms", stroke_width=sw,
-                   stroke_fill=(sf + (255,)) if sf else None)
+        x0 = (W - widths[i]) / 2
+        if not jitter:
+            typeface.draw_run(d, x0, base, ln, font, fill, sw, sf, tracking)
+            continue
+        for c, cx in zip(ln, pens[i][0]):
+            if not c.strip():
+                continue
+            cw = face.advance(c) * font.size
+            x = x0 + cx
+            rot = rng.uniform(-1, 1) * jitter.get("rotate", 0)
+            dy = rng.uniform(-1, 1) * jitter.get("dy", 0) * font.size
+            sc = 1 + rng.uniform(-1, 1) * jitter.get("scale", 0)
+            f2 = font_at(font.path, font.size * sc)
+            g = Image.new("RGBA", (int(cw * 2 + pad * 2), int(font.size * 2.4 + pad * 2)), (0, 0, 0, 0))
+            gd = ImageDraw.Draw(g)
+            gd.text((g.size[0] / 2, g.size[1] / 2), c, font=f2, fill=fill + (255,), anchor="mm",
+                    stroke_width=sw, stroke_fill=(sf + (255,)) if sf else None)
+            g = g.rotate(rot, resample=Image.BICUBIC)
+            cap = font.getbbox("H", anchor="ls")
+            mid_y = base + (cap[1] + cap[3]) / 2 + dy
+            layer.alpha_composite(g, (int(round(x + cw / 2 - g.size[0] / 2)), int(round(mid_y - g.size[1] / 2))))
     return layer
 
 
 def _place_layer(r: dict, font_path: str, S: float) -> Image.Image:
-    text = r["text"].upper() if r.get("caps", True) else r["text"]
-    lines = r.get("lines") or text.split("\n")
-    if r.get("caps", True):
-        lines = [ln.upper() for ln in lines]
+    lines = _caps(r, "\n".join(r.get("lines") or r["text"].split("\n")), font_path).split("\n")
     size = r["size"] * S
     font = font_at(font_path, size)
     stroke = dict(r["stroke"]) if r.get("stroke") else None
@@ -585,6 +703,164 @@ def _place_layer(r: dict, font_path: str, S: float) -> Image.Image:
     return layer
 
 
+DEFAULTS = {"font": "dialogue", "max_size": 15, "min_size": 8, "fill": "#111", "line_spacing": 1.12,
+            "margin": 4, "caps": True}
+
+
+def load_sheet(job: dict, base_dir: str) -> tuple[dict, dict, dict]:
+    """The defaults a job's regions start from, the styles they may name, and where those styles came from:
+    {"read": [{"path", "sha256"}], "looked": [...], "unreadable": {path: why}}, paths relative to the job's
+    folder. The chapter's own choice of faces and its acronyms, when its style sheet gives them, are written
+    into `job`."""
+    import hashlib
+    defaults = dict(DEFAULTS)
+    defaults.update(job.get("defaults", {}))
+    # A style sheet makes choices consistent across a chapter: a region says WHAT it is
+    # ("style": "whisper") and the sheet says how that is set. Looked for in the job itself,
+    # then styles.json beside the job, then one folder up (the chapter folder).
+    styles = dict(job.get("styles", {}))
+    found: dict = {"in_job": sorted(styles), "read": [], "looked": [], "unreadable": {}}
+    for cand in (os.path.join(base_dir, "styles.json"), os.path.join(os.path.dirname(base_dir), "styles.json")):
+        rel = os.path.relpath(cand, base_dir)
+        found["looked"].append(rel)
+        if os.path.isfile(cand):
+            try:
+                data = open(cand, "rb").read()
+                sheet = json.loads(data)
+                if isinstance(sheet.get("fonts"), dict):       # the chapter's own choice of face for a role
+                    job["fonts"] = {**sheet["fonts"], **job.get("fonts", {})}
+                if isinstance(sheet.get("acronyms"), list):    # the series' initialisms: they keep the barred I
+                    job["acronyms"] = list(job.get("acronyms", [])) + sheet["acronyms"]
+                for k, v in (sheet.get("styles") or sheet).items():
+                    if isinstance(v, dict):
+                        styles.setdefault(k, v)
+                found["read"].append({"path": rel, "sha256": hashlib.sha256(data).hexdigest()})
+            except Exception as e:  # noqa: BLE001
+                found["unreadable"][rel] = f"{type(e).__name__}: {e}"
+                print(f"note: could not read {cand}: {e}")
+    return defaults, styles, found
+
+
+def require_styles(regions: list, styles: dict, found: dict, base_dir: str) -> None:
+    """Stop, before anything is set, if a region names a style that cannot be resolved.
+
+    Such a region used to be set quietly with the defaults. The same job then gave a different page depending
+    on the folder it was run from: the bold face where the chapter's styles.json sat one folder up, the regular
+    face at other sizes, with exit 0, in a copy that had left the sheet behind. A style is a statement of how a
+    line is set; when it cannot be read there is nothing correct to fall back to."""
+    missing = [(r.get("id"), r["style"]) for r in regions if r.get("style") and r["style"] not in styles]
+    if not missing:
+        return
+    names = sorted({st for _, st in missing})
+    where = [f"the job's own \"styles\" ({', '.join(found['in_job']) or 'none'})"]
+    read = {x["path"] for x in found["read"]}
+    for rel in found["looked"]:
+        full = os.path.normpath(os.path.join(base_dir, rel))
+        state = ("read" if rel in read else f"could NOT be read ({found['unreadable'][rel]})" if rel in found["unreadable"]
+                 else "no such file")
+        where.append(f"{full} ({state})")
+    die(f"{len(missing)} region(s) name a style the typesetter cannot find: {', '.join(repr(n) for n in names)} "
+        f"(regions {', '.join(str(i) for i, _ in missing[:12])}{'...' if len(missing) > 12 else ''}). Nothing was set.\n"
+        f"  looked in: " + "; ".join(where) + "\n"
+        f"  styles found: {', '.join(sorted(styles)) or 'none'}\n"
+        f"  Fix: put the chapter's styles.json beside the job or one folder above it (a page copied elsewhere needs its "
+        f"sheet copied too), or add the style to the sheet. A region is never set in a default face in place of a style it names.")
+
+
+def resolve_region(raw: dict, job: dict, defaults: dict, styles: dict, base_dir: str, page_hw: tuple, src: dict):
+    """A region as it will be set: defaults, then its style, then what it states itself; and, where it is to be
+    set like its source lettering, what that lettering measures. Returns (region, the style's own settings, font
+    path, a note on the source lettering). `src` holds the source page between calls. Used by `letter` and by
+    `capacity`, so that what one promises the other does."""
+    H, W = page_hw
+    st_key = raw.get("style")
+    st_def = {}
+    if st_key and st_key in styles:
+        st_def = {k: v for k, v in styles[st_key].items() if k not in ("when", "note", "example")}
+    r = {**defaults, **st_def, **raw}
+    like_note = ""
+    if raw.get("scale_x"):
+        r["_sx"] = float(raw["scale_x"])            # a width given in the job is the width the fit is measured at
+    if raw.get("like"):
+        from .style import measure_style
+        if src.get("gray") is None:
+            sp = job.get("source", "source.png")
+            src["gray"] = cv2.cvtColor(load_rgb(sp if os.path.isabs(sp) else os.path.join(base_dir, sp)), cv2.COLOR_RGB2GRAY)
+        lp = raw["like"]
+        st = measure_style(src["gray"], load_mask(lp if os.path.isabs(lp) else os.path.join(base_dir, lp), (H, W)))
+        if st:
+            r["_like"] = st
+            if "center_on" not in raw and "center" not in raw:
+                r["center_on"] = raw["like"]
+            if "max_size" not in raw and "max_size" not in st_def:      # as large as the source characters, no larger; a style's own limit stands
+                r["max_size"] = max(float(r["min_size"]), round(1.25 * st["glyph"], 1))
+            if "font" not in raw and "font" not in st_def:      # a style's face is a choice, not a default
+                r["font"] = st["role"]
+            if "fill" not in raw and "fill" not in st_def and st["light_on_dark"]:
+                r["fill"] = "#fff"
+            b = st["bbox"]
+            r["_src_aspect"] = max(0.05, (b[2] - b[0]) / max(1, b[3] - b[1]))
+            like_note = f"source characters {st['glyph']}px, weight {st['weight_class']}"
+    fpath = find_font(r["font"], job.get("fonts", {}), base_dir)
+    # characters the face cannot draw are replaced for the face that will actually set them (`like` may
+    # have just chosen it)
+    r["text"] = font_safe(str(r.get("text") or ""), fpath)
+    if r.get("lines"):
+        r["lines"] = [font_safe(ln, fpath) for ln in r["lines"]]
+    if r.get("_like"):
+        # "As large as the source characters" has to mean as large to the EYE. A kana fills its
+        # square; a handwriting face set mixed-case at the same nominal size shows letters half
+        # as tall (Patrick Hand: capitals 0.67, lowercase 0.47 of the size, against 0.84 for the
+        # dialogue face), and breaths and asides came out tiny beside the Japanese they replaced.
+        vf = visual_factor(fpath, r.get("caps", True))
+        if vf > 1.04:
+            r["_like"] = {**r["_like"], "glyph": round(r["_like"]["glyph"] * vf, 1)}
+            if "max_size" not in raw and "max_size" not in st_def:
+                r["max_size"] = max(float(r["min_size"]), round(1.25 * r["_like"]["glyph"], 1))
+            like_note += f", x{vf:.2f} for this face (its letters are small for their nominal size)"
+    return r, st_def, fpath, like_note
+
+
+def place_in_shape(r: dict, raw: dict, base_dir: str, page_hw: tuple):
+    """Where in its shape a fitted region goes and how much of it the text may cover. Sets the region's centre
+    and the source lettering's area in `r`; returns (shape mask at page scale, what it is centred on, a note)."""
+    H, W = page_hw
+    mask = shape_mask(r["shape"], (H, W), base_dir)
+    centred_on = None
+    note = ""
+    if r.get("center_on") and not r.get("center"):
+        # put the English where the artist put the Japanese: the centre of the removed lettering
+        cp = r["center_on"]
+        cm = load_mask(cp if os.path.isabs(cp) else os.path.join(base_dir, cp), (H, W))
+        if cm.any():
+            cys, cxs = np.nonzero(cm)
+            r["center"] = [float(cxs.min() + cxs.max()) / 2, float(cys.min() + cys.max()) / 2]
+            centred_on = "source lettering"
+            # In a balloon whose Japanese sat about in the middle, the English goes exactly
+            # in the middle: a block a few pixels off the balloon's centre reads as badly
+            # centred. Text the artist put well off-centre (one lobe of a double balloon,
+            # beside a face), and any place the job names itself, is held where it was.
+            if not raw.get("center_on") and mask.any():
+                mys, mxs = np.nonzero(mask)
+                bw_, bh_ = mxs.max() - mxs.min() + 1, mys.max() - mys.min() + 1
+                if abs(r["center"][0] - mxs.mean()) <= 0.18 * bw_ and abs(r["center"][1] - mys.mean()) <= 0.18 * bh_:
+                    r.pop("center")
+                    centred_on = "the balloon (its source text sat near the middle)"
+    if r.get("_like") and mask.any():
+        from .style import inset
+        ins = inset(r["_like"], mask)
+        # Vertical Japanese leaves wide gaps at the sides that horizontal English cannot
+        # copy without shrinking. Carry over COVERAGE instead: the English block should
+        # take up about as much of the balloon as the source lettering did.
+        # The margin is NOT taken from the source: a short word in a big balloon has wide
+        # gaps all round, and copying them only shrinks the English. Coverage and the
+        # character-size cap are what stop overfilling.
+        b = r["_like"]["bbox"]
+        r["_src_area"] = float((b[2] - b[0]) * (b[3] - b[1]))
+        note = f", source covered {ins['fill_w'] * ins['fill_h']:.0%} of the balloon box"
+    return mask, centred_on, note
+
+
 def cmd_letter(a) -> None:
     with open(a.job) as f:
         job = json.load(f)
@@ -598,28 +874,16 @@ def cmd_letter(a) -> None:
         page_out = page.copy()
     canvas = Image.fromarray(page_out).convert("RGBA")
     letters = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    defaults = {"font": "dialogue", "max_size": 15, "min_size": 8, "fill": "#111", "line_spacing": 1.12,
-                "margin": 4, "caps": True}
-    defaults.update(job.get("defaults", {}))
-    # A style sheet makes choices consistent across a chapter: a region says WHAT it is
-    # ("style": "whisper") and the sheet says how that is set. Looked for in the job itself,
-    # then styles.json beside the job, then one folder up (the chapter folder).
-    styles = dict(job.get("styles", {}))
-    for cand in (os.path.join(base_dir, "styles.json"), os.path.join(os.path.dirname(base_dir), "styles.json")):
-        if os.path.isfile(cand):
-            try:
-                sheet = json.load(open(cand))
-                if isinstance(sheet.get("fonts"), dict):       # the chapter's own choice of face for a role
-                    job["fonts"] = {**sheet["fonts"], **job.get("fonts", {})}
-                for k, v in (sheet.get("styles") or sheet).items():
-                    if isinstance(v, dict):
-                        styles.setdefault(k, v)
-            except Exception as e:  # noqa: BLE001
-                print(f"note: could not read {cand}: {e}")
-    unknown_styles = []
+    defaults, styles, sheets = load_sheet(job, base_dir)
     only = set(a.only.split(",")) if a.only else None
+    require_styles([x for x in job["regions"] if not (only and x["id"] not in only) and not x.get("skip")
+                    and str(x.get("text") or "").strip()], styles, sheets, base_dir)
     report, debug = [], []
-    src_gray = None
+    faces_used: set = set()
+    acronyms = typeface.ACRONYMS | {str(x).upper() for x in job.get("acronyms", [])}
+    i_forms: dict = {}          # face file -> which capital I it offers, for the faces that set capitals with an I in them
+    i_unmet: set = set()        # faces with no plain-stroke I that were given a word wanting one
+    src: dict = {}              # the source page, read once when a region asks to be set like its source lettering
     for raw in job["regions"]:
         if only and raw["id"] not in only:
             continue
@@ -627,53 +891,13 @@ def cmd_letter(a) -> None:
             report.append({"id": raw["id"], "status": "skipped"})
             continue
         st_key = raw.get("style")
-        st_def = {}
-        if st_key:
-            if st_key in styles:
-                st_def = {k: v for k, v in styles[st_key].items() if k not in ("when", "note", "example")}
-            else:
-                unknown_styles.append((raw["id"], st_key))
-        r = {**defaults, **st_def, **raw}
-        like_note = ""
-        if raw.get("scale_x"):
-            r["_sx"] = float(raw["scale_x"])            # a width given in the job is the width the fit is measured at
-        if raw.get("like"):
-            from .style import measure_style
-            if src_gray is None:
-                sp = job.get("source", "source.png")
-                src_gray = cv2.cvtColor(load_rgb(sp if os.path.isabs(sp) else os.path.join(base_dir, sp)), cv2.COLOR_RGB2GRAY)
-            lp = raw["like"]
-            st = measure_style(src_gray, load_mask(lp if os.path.isabs(lp) else os.path.join(base_dir, lp), (H, W)))
-            if st:
-                r["_like"] = st
-                if "center_on" not in raw and "center" not in raw:
-                    r["center_on"] = raw["like"]
-                if "max_size" not in raw and "max_size" not in st_def:      # as large as the source characters, no larger; a style's own limit stands
-                    r["max_size"] = max(float(r["min_size"]), round(1.25 * st["glyph"], 1))
-                if "font" not in raw and "font" not in st_def:      # a style's face is a choice, not a default
-                    r["font"] = st["role"]
-                if "fill" not in raw and "fill" not in st_def and st["light_on_dark"]:
-                    r["fill"] = "#fff"
-                b = st["bbox"]
-                r["_src_aspect"] = max(0.05, (b[2] - b[0]) / max(1, b[3] - b[1]))
-                like_note = f"source characters {st['glyph']}px, weight {st['weight_class']}"
-        fpath = find_font(r["font"], job.get("fonts", {}), base_dir)
-        # characters the face cannot draw are replaced for the face that will actually set them (`like` may
-        # have just chosen it)
-        r["text"] = font_safe(r["text"], fpath)
-        if r.get("lines"):
-            r["lines"] = [font_safe(ln, fpath) for ln in r["lines"]]
-        if r.get("_like"):
-            # "As large as the source characters" has to mean as large to the EYE. A kana fills its
-            # square; a handwriting face set mixed-case at the same nominal size shows letters half
-            # as tall (Patrick Hand: capitals 0.67, lowercase 0.47 of the size, against 0.84 for the
-            # dialogue face), and breaths and asides came out tiny beside the Japanese they replaced.
-            vf = visual_factor(fpath, r.get("caps", True))
-            if vf > 1.04:
-                r["_like"] = {**r["_like"], "glyph": round(r["_like"]["glyph"] * vf, 1)}
-                if "max_size" not in raw and "max_size" not in st_def:
-                    r["max_size"] = max(float(r["min_size"]), round(1.25 * r["_like"]["glyph"], 1))
-                like_note += f", x{vf:.2f} for this face (its letters are small for their nominal size)"
+        r, st_def, fpath, like_note = resolve_region(raw, job, defaults, styles, base_dir, (H, W), src)
+        faces_used.add(fpath)
+        r["_acronyms"] = acronyms
+        if r.get("caps", True) and r.get("plain_i", True) and "I" in (r["text"] + " ".join(r.get("lines") or [])).upper():
+            form = i_forms[os.path.basename(fpath)] = typeface.capital_i(fpath)
+            if form == "crossbar only" and typeface.wants_plain_i(r["text"] + " " + " ".join(r.get("lines") or []), acronyms):
+                i_unmet.add(os.path.basename(fpath))
         mode = r.get("mode") or ("place" if "size" in raw and "shape" not in raw else "fit")
         if r.get("quad") is not None:
             # Lettering that lies on a surface drawn in perspective (a signboard, a wall, a van's side):
@@ -736,39 +960,9 @@ def cmd_letter(a) -> None:
                                           f" Set it ON the surface: replace \"shape\" with \"quad\": \"auto\" (corners from the source lettering), or use `mt quad` for the board's own corners.")
                 except Exception:  # noqa: BLE001
                     pass
-            mask = shape_mask(r["shape"], (H, W), base_dir)
-            centred_on = None
-            if r.get("center_on") and not r.get("center"):
-                # put the English where the artist put the Japanese: the centre of the removed lettering
-                cp = r["center_on"]
-                cm = load_mask(cp if os.path.isabs(cp) else os.path.join(base_dir, cp), (H, W))
-                if cm.any():
-                    cys, cxs = np.nonzero(cm)
-                    r["center"] = [float(cxs.min() + cxs.max()) / 2, float(cys.min() + cys.max()) / 2]
-                    centred_on = "source lettering"
-                    # In a balloon whose Japanese sat about in the middle, the English goes exactly
-                    # in the middle: a block a few pixels off the balloon's centre reads as badly
-                    # centred. Text the artist put well off-centre (one lobe of a double balloon,
-                    # beside a face), and any place the job names itself, is held where it was.
-                    if not raw.get("center_on") and mask.any():
-                        mys, mxs = np.nonzero(mask)
-                        bw_, bh_ = mxs.max() - mxs.min() + 1, mys.max() - mys.min() + 1
-                        if abs(r["center"][0] - mxs.mean()) <= 0.18 * bw_ and abs(r["center"][1] - mys.mean()) <= 0.18 * bh_:
-                            r.pop("center")
-                            centred_on = "the balloon (its source text sat near the middle)"
+            mask, centred_on, cover_note = place_in_shape(r, raw, base_dir, (H, W))
+            like_note += cover_note
             sys_, sxs_ = np.nonzero(mask)
-            if r.get("_like") and len(sxs_):
-                from .style import inset
-                ins = inset(r["_like"], mask)
-                # Vertical Japanese leaves wide gaps at the sides that horizontal English cannot
-                # copy without shrinking. Carry over COVERAGE instead: the English block should
-                # take up about as much of the balloon as the source lettering did.
-                # The margin is NOT taken from the source: a short word in a big balloon has wide
-                # gaps all round, and copying them only shrinks the English. Coverage and the
-                # character-size cap are what stop overfilling.
-                b = r["_like"]["bbox"]
-                r["_src_area"] = float((b[2] - b[0]) * (b[3] - b[1]))
-                like_note += f", source covered {ins['fill_w'] * ins['fill_h']:.0%} of the balloon box"
             shape_c = ((sxs_.min() + sxs_.max()) / 2, (sys_.min() + sys_.max()) / 2) if len(sxs_) else (0, 0)
             shape_wh = ((sxs_.max() - sxs_.min() + 1), (sys_.max() - sys_.min() + 1)) if len(sxs_) else (1, 1)
             # The layout is decided once, at page scale, and then drawn at the output scale.
@@ -777,82 +971,7 @@ def cmd_letter(a) -> None:
             if S != 1.0:
                 mask = cv2.resize(mask.astype(np.uint8), (canvas.size[0], canvas.size[1]), interpolation=cv2.INTER_NEAREST) > 0
             def _fit_text(r, centred_on):
-                """Every way of fitting ONE wording into this region: centre choice, hyphenating a long
-                word, condensing. Returns (fit or None, what it was centred on, hyphenation note)."""
-                fit = fit_region(r, mask_fit, fpath, 1.0)
-                if centred_on == "source lettering":
-                    # centring on the source must not cost legibility: compare with the shape's own centre
-                    r_shape = {k: v for k, v in r.items() if k != "center"}
-                    alt = fit_region(r_shape, mask_fit, fpath, 1.0)
-                    if fit is None and alt is not None:
-                        fit, centred_on = alt, "shape (source centre did not fit)"
-                    # Where the Japanese sat comes before how large the English can be: a reader
-                    # asked for a line "a bit smaller and in the same place" rather than larger
-                    # wherever it fits. Give the place up only when holding it would cost a third
-                    # of the size, and never when the job names the place itself (center_on).
-                    elif fit is not None and alt is not None and not raw.get("center_on") and fit["size"] < 0.7 * alt["size"]:
-                        centred_on = (f"shape (source centre would shrink the text from "
-                                      f"{round(alt['size'], 1)} to {round(fit['size'], 1)} px)")
-                        fit = alt
-                hyph_note = ""
-                free = not raw.get("lines") and "\n" not in r["text"]
-                glyph = (r.get("_like") or {}).get("glyph")
-
-                def hyph_variants(text):
-                    """The text with its longest word broken at each allowed place, best first."""
-                    words = text.split()
-                    long_i = max(range(len(words)), key=lambda i: len(words[i])) if words else -1
-                    if long_i < 0 or len(words[long_i]) < 7:
-                        return
-                    wd = words[long_i]
-                    core = wd.rstrip(".,!?~-…")
-                    tail = wd[len(core):]
-                    for cut in hyphen_points(wd):
-                        yield (" ".join(words[:long_i] + [core[:cut] + "-", core[cut:] + tail] + words[long_i + 1:]),
-                               f"   <-- hyphenated {core[:cut]}-{core[cut:]} to gain size: check it reads, or set \"lines\" yourself")
-
-                cur = r                 # the wording being set; carries the hyphenated text once one is taken
-                if free and ((fit is None) or (glyph and fit["size"] < 0.8 * glyph)):
-                    # One long word sets the size of a whole narrow balloon. Letterers hyphenate it.
-                    # Tried also when nothing fits at all: that case used to skip straight to
-                    # condensing, and a three-word line whose long word was wider than the balloon
-                    # came out at 7 px where the same line broken by hand set at 11.7.
-                    for trial_text, note in hyph_variants(r["text"]):
-                        trial = fit_region({**r, "text": trial_text}, mask_fit, fpath, 1.0)
-                        if trial is not None and (fit is None or trial["size"] >= 1.12 * fit["size"]):
-                            fit, hyph_note, cur = trial, note, {**r, "text": trial_text}
-                            break
-                if fit is not None and glyph and "scale_x" not in raw:
-                    # comic letterers condense type that would otherwise come out far smaller than the
-                    # source: try 85% and 75% width and keep a clear gain
-                    # a font size of N draws capitals about 0.65 N tall: to stand as tall as the
-                    # source's characters the English wants a size near their height
-                    want = 0.9 * glyph
-                    for sx in (0.85, 0.75):
-                        if fit["size"] >= want:
-                            break
-                        trial = fit_region({**cur, "_sx": sx}, mask_fit, fpath, 1.0)
-                        if trial is not None and trial["size"] > 1.12 * fit["size"]:
-                            trial["sx"] = sx
-                            fit = trial
-                elif fit is not None and raw.get("scale_x"):
-                    fit["sx"] = float(raw["scale_x"])
-                if fit is None and "scale_x" not in raw:
-                    # Nothing fits at full width, whole or hyphenated: condense before giving up. A
-                    # region that overflows is left with NO text on the page, which is worse than
-                    # narrow type. Each width is tried whole and with the long word broken; a narrower
-                    # width is taken over a wider one only for a clear gain, and 65% only when
-                    # nothing else fits at all.
-                    variants = [(r["text"], "")] + (list(hyph_variants(r["text"])) if free else [])
-                    for sx in (0.85, 0.75, 0.65):
-                        if fit is not None and (sx == 0.65 or not glyph or fit["size"] >= 0.9 * glyph):
-                            break
-                        for trial_text, note in variants:
-                            trial = fit_region({**r, "text": trial_text, "_sx": sx}, mask_fit, fpath, 1.0)
-                            if trial is not None and (fit is None or trial["size"] > 1.12 * fit["size"]):
-                                trial["sx"] = sx
-                                fit, hyph_note = trial, note
-                return fit, centred_on, hyph_note
+                return fit_text(r, raw, mask_fit, fpath, centred_on)
 
             centred_first = centred_on
             fit, centred_on, hyph_note = _fit_text(r, centred_first)
@@ -867,7 +986,7 @@ def cmd_letter(a) -> None:
                        f"it would set at {round(fit['size'], 1)} px, too small to read" if fit["size"] < 8 else
                        f"it would set at {round(fit['size'], 1)} px against source characters of {want} px" if want and fit["size"] < 0.7 * want else
                        "it needs a word broken with a hyphen" if hyph_note else
-                       f"it needs condensing to {int(fit['sx'] * 100)}% width" if fit.get("sx", 1.0) <= 0.75 else "")
+                       f"the job narrows it to {int(fit['sx'] * 100)}% width" if fit.get("sx", 1.0) < SQUEEZE_FLOOR else "")
                 if why:
                     r2 = {**r, "text": font_safe(raw["text_short"], fpath)}
                     fit2, c2, h2 = _fit_text(r2, centred_first)
@@ -910,8 +1029,22 @@ def cmd_letter(a) -> None:
                         put_back = False
                 state_ = ("The source lettering has been PUT BACK so the balloon is not empty" if put_back
                           else "The balloon is EMPTY on the page")
-                report.append({"id": r["id"], "status": "overflow", "put_back": put_back,
-                               "note": f"NOT LETTERED: does not fit at min_size {r['min_size']} even condensed. {state_}: shorten, re-break the lines, widen the shape, or lower min_size"
+                # How far off it is, so the next wording is chosen by a number and not by trial: the
+                # type is not narrowed past the floor to make it fit.
+                sf = shortfall(r, raw, mask_fit, fpath)
+                at = (f"at the {int(sf['width'] * 100)}% width the job gives" if raw.get("scale_x")
+                      else f"even narrowed to {int(SQUEEZE_FLOOR * 100)}% width, the narrowest type is set")
+                how = ""
+                if sf.get("over") is not None:
+                    how += (f" At {sf['min_size']:g} px it is about {sf['over']:.0%} too long for this shape: cut about "
+                            f"{sf['cut_chars']} of its {sf['chars']} characters, or break it differently (\"lines\").")
+                if sf.get("fits_at_size") is not None:
+                    how += f" As written it fits at {sf['fits_at_size']:g} px."
+                if sf.get("width_needed") is not None and not raw.get("scale_x"):
+                    how += (f" The exception, for a line that cannot be reworded: \"scale_x\": {sf['width_needed']:.2f} on this region"
+                            f" (letterers do not go under {SQUEEZE_FLOOR:.2f}).")
+                report.append({"id": r["id"], "status": "overflow", "put_back": put_back, "shortfall": sf,
+                               "note": f"NOT LETTERED: does not fit at min_size {r['min_size']} {at}.{how} {state_}: shorten, re-break the lines, widen the shape, or lower min_size"
                                        + (f"\n             <-- AND {persp_note}" if persp_note else "")})
                 continue
             font = font_at(fpath, fit["size"])
@@ -951,9 +1084,11 @@ def cmd_letter(a) -> None:
             off = (round(bc[0] - shape_c[0], 1), round(bc[1] - shape_c[1], 1))
             off_centre = abs(off[0]) > 0.12 * shape_wh[0] or abs(off[1]) > 0.12 * shape_wh[1]
             report.append({"id": r["id"], "status": "set", "mode": "fit", "size": round(fit["size"] / S, 1),
-                           "lines": fit["lines"], "slack": fit["slack"], "font": os.path.basename(fpath),
+                           "lines": [ln.upper() for ln in fit["lines"]] if r.get("caps", True) else fit["lines"],
+                           "slack": fit["slack"], "font": os.path.basename(fpath),
                            "centred_on": centred_on or "shape", "offset_from_shape_centre": off,
                            "like": like_note + (f", condensed to {int(fit['sx'] * 100)}% width" if fit.get("sx", 1.0) != 1.0 else ""),
+                           "scale_x": round(float(fit.get("sx", 1.0)), 2),
                            "off_centre": bool(off_centre and not centred_on), "hyphenated": hyph_note,
                            "wording": ("text_short" if short_note.startswith("   [text_short") else "text") if raw.get("text_short") else None, "short_note": short_note,
                            "role": raw.get("font", r.get("font")), "style": st_key,
@@ -987,6 +1122,11 @@ def cmd_letter(a) -> None:
                 line += rep["hyphenated"]
             if rep.get("short_note"):
                 line += rep["short_note"]
+            if rep.get("scale_x", 1.0) < SQUEEZE_FLOOR - 1e-6:
+                line += (f"   <-- SQUEEZED to {rep['scale_x']:.0%} width by the job's \"scale_x\": under the {SQUEEZE_FLOOR:.0%} floor"
+                         f" letterers hold, and it shows as thin upright strokes. An exception: look at it, and reword if you can.")
+            elif rep.get("scale_x", 1.0) < 1.0:
+                line += f"   [narrowed to {rep['scale_x']:.0%} width]"
             if rep.get("off_centre"):
                 line += f"   <-- OFF-CENTRE in its shape by {rep['offset_from_shape_centre']} px: check the shape, or set center_on"
             elif rep.get("centred_on") != "shape":
@@ -1035,8 +1175,6 @@ def cmd_letter(a) -> None:
         print(line)
     # ---- are the choices consistent? ------------------------------------------------------
     sets = [x for x in report if x.get("status") == "set"]
-    for rid, key in unknown_styles:
-        print(f"  NOTE {rid}: style {key!r} is not in the style sheet (known: {sorted(styles) or 'none'}); it was set with the defaults")
     if styles:
         bare = [x["id"] for x in sets if x.get("mode") == "fit" and not x.get("style")]
         if bare:
@@ -1069,6 +1207,20 @@ def cmd_letter(a) -> None:
             print(f"  NOTE {x['id']}: set at {x['size']}px where the source characters are {x['src_glyph']}px, in a regular face. "
                   f"A line that large loses its presence at this size: use the bold of the same family (\"shout\") or reword it shorter.")
     n_over = sum(r["status"] == "overflow" for r in report)
+    # Which layout set this page: a report from before the typesetter read kerning itself has no such entry, and
+    # its sizes and breaks are not expected to match a re-run.
+    kerning = typeface.kerning_used(faces_used)
+    if kerning:
+        print(f"  typesetter v{typeface.TYPESETTER_VERSION}; pair kerning: " + "; ".join(f"{k} {v}" for k, v in kerning.items()))
+    if sheets["read"]:
+        print("  style sheet: " + ", ".join(x["path"] for x in sheets["read"]))
+    said = {"lowercase key": "plain stroke inside words (from the face's lowercase key); the barred I kept for the pronoun, its contractions and acronyms",
+            "plain": "the face's capital I is a plain stroke",
+            "crossbar only": "the face has no plain-stroke I: every capital I is set barred"}
+    capital_i = {k: said[v] for k, v in sorted(i_forms.items())}
+    for k in sorted(i_unmet):
+        print(f"  NOTE: {k} has no plain-stroke I, so every capital I on this page is the barred form, inside words too. "
+              f"Nothing is faked. A lettering face that keeps the plain stroke on its lowercase key is set by the convention (FONTS.md).")
     if a.dry_run:
         print(f"dry run: {len(report) - n_over} fit, {n_over} overflow; nothing written")
         return
@@ -1084,6 +1236,10 @@ def cmd_letter(a) -> None:
     # re-runs the typesetter on the same underlay with no model call, and needs to know which file that was.
     try:
         write_json({"image": os.path.abspath(a.image), "job": os.path.abspath(a.job), "scale": S, "only": a.only,
+                    "typesetter": {"version": typeface.TYPESETTER_VERSION, "kerning": kerning, "capital_i": capital_i},
+                    # which sheet the styles came from, and its digest: a later re-letter of one region is the
+                    # same page only if it reads the same sheet
+                    "style_sheets": sheets["read"],
                     "regions": report}, a.out + ".letter.json")
     except Exception:  # noqa: BLE001
         pass

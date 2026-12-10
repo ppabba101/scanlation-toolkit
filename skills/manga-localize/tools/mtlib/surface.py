@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
+from . import typeface
 from .common import die, load_mask, load_rgb, parse_color, save_rgb, write_json
 
 SS = 3            # the flat text is drawn this many times larger than it lands, then projected
@@ -246,11 +247,12 @@ def _flat_lines(lines: list[str], font_path: str, font_at, w: int, h: int, r: di
     sf = parse_color(stroke.get("color", "#fff")) if stroke else None
     track = float(r.get("tracking", 0))                       # extra space between letters, as a fraction of the size
     al = r.get("align", "center")
+    face = typeface.face(font_path)
 
     def draw(size_px: float, sw_: int):
         f = font_at(font_path, size_px)
         tr = track * size_px
-        widths = [sum(f.getlength(c) for c in ln) + tr * max(0, len(ln) - 1) for ln in lines]
+        widths = [face.width(ln, size_px, tr) for ln in lines]
         pad = int(size_px * 0.5 + sw_ * 2 + 6)
         a2, d2 = f.getmetrics()
         im = Image.new("RGBA", (int(max(widths) + 2 * pad), int(a2 + d2 + size_px * ls * (len(lines) - 1) + 2 * pad)), (0, 0, 0, 0))
@@ -258,12 +260,7 @@ def _flat_lines(lines: list[str], font_path: str, font_at, w: int, h: int, r: di
         for i, ln in enumerate(lines):
             base = pad + a2 + i * size_px * ls
             x = {"left": pad, "right": im.size[0] - pad - widths[i]}.get(al, (im.size[0] - widths[i]) / 2)
-            if tr:
-                for c in ln:
-                    dr.text((x, base), c, font=f, fill=fill + (255,), anchor="ls", stroke_width=sw_, stroke_fill=(sf + (255,)) if sf else None)
-                    x += f.getlength(c) + tr
-            else:
-                dr.text((x, base), ln, font=f, fill=fill + (255,), anchor="ls", stroke_width=sw_, stroke_fill=(sf + (255,)) if sf else None)
+            typeface.draw_run(dr, x, base, ln, f, fill, sw_, sf, tr)     # the face's own kerning, as in a balloon
         bb = im.getbbox()
         return im.crop(bb) if bb else im
 
@@ -307,7 +304,12 @@ def render(r: dict, font_path: str, font_at, S: float, canvas_wh: tuple[int, int
     if fw < 4 or fh < 4:
         die(f"region {r.get('id')}: its quad is {fw:.0f} x {fh:.0f} px, too small to letter")
     W, H = max(8, int(round(fw * S * SS))), max(8, int(round(fh * S * SS)))
-    text = r["text"].upper() if r.get("caps", True) else r["text"]
+    def caps(t: str) -> str:               # as in a balloon: upper-cased, the plain-stroke I inside words where the face has one
+        if not r.get("caps", True):
+            return t
+        return typeface.set_caps(t, font_path, r.get("_acronyms", typeface.ACRONYMS), bool(r.get("plain_i", True)))
+
+    text = caps(r["text"])
     fill = parse_color(r.get("fill", "#111"))
     stroke = dict(r["stroke"]) if r.get("stroke") else None
     if stroke:
@@ -321,9 +323,7 @@ def render(r: dict, font_path: str, font_at, S: float, canvas_wh: tuple[int, int
     if stack:
         flat, info = _flat_stack(text.replace("\n", ""), font_path, font_at, W, H, r, fill, stroke)
     else:
-        lines = r.get("lines") or text.split("\n")
-        if r.get("caps", True):
-            lines = [ln.upper() for ln in lines]
+        lines = caps("\n".join(r["lines"])).split("\n") if r.get("lines") else text.split("\n")
         flat, info = _flat_lines(lines, font_path, font_at, W, H, r, fill, stroke)
     # project: premultiplied alpha, or the warp leaves a dark fringe round the letters
     arr = np.asarray(flat).astype(np.float32)

@@ -88,6 +88,7 @@ by expanding a variable.
 | | `edit` | image-model lettering of one sound effect, composited as whole letter components |
 | | `quad --mask / --pts` | the four corners of lettering that lies on a surface in perspective, for a region's `"quad"` |
 | | `style --mask` | measured size and weight of source lettering |
+| | `capacity --job / --mask` | before the wording is settled: how many characters and lines of English each balloon holds at the dialogue size |
 | | `letter --job` | typeset dialogue from `job.json` |
 | check | `diff a b --allow` | did anything change outside the masks you declared |
 | | `check [--interiors masks]` | old lettering left behind, art whited out, blank patches where art should continue; with `--interiors`, ink inside a balloon that is not the new lettering |
@@ -168,6 +169,27 @@ A brief from the chapter runner may carry a "Background to this chapter" note: a
 lines on the pages before yours, so that you know who is on stage and who a "he" or
 "that" points back to. Use it to decide who a line is about. It is not on your pages
 and is never lettered, and where a page plainly shows otherwise the page wins.
+
+**Know the space before you settle the wording.** As soon as the balloon interiors exist
+(`flood`, or `balloons`), `mt capacity <page> --job job.json` (or `--mask
+masks/b1.int.png --mask …` before there is a job) prints for each balloon how many
+characters and words of ordinary English set at the dialogue size, in how many lines
+and how long a line, and with `--words 12,20` the size a line of that many words would
+come down to. The same goes to `capacity.json`. The size is each balloon's own largest:
+its style's `max_size`, or the size of its source characters when the region has
+`"like"`; `--size N` measures every balloon at one chapter-wide dialogue size instead.
+The typesetter itself does the measuring, on the region as `letter` will set it, so a
+line within the figure does set at that size.
+
+Use the figure to choose between two wordings that both say what the Japanese says:
+take the one that fits. It is a rough unit. Letters differ in width and lines break
+differently; in a balloon wide enough for twenty characters a line, other wordings came
+within about a tenth of the figure on drawn test balloons, and in a narrow one (eight
+characters a line) anywhere from 0.6 to 1.5 times it, because there one long word
+decides. `capacity` marks those `narrow` and says how long a word still sits on a line.
+**Meaning is never cut to meet the figure.** A line that needs the room is set smaller;
+`letter` then says by how much it is over, and that is the right outcome for a line
+that cannot be said shorter.
 
 Each effect gets a real English effect that fits the action; read them back in panel
 order: they should tell the sequence (catch, then slam), and two effects saying the
@@ -343,9 +365,16 @@ narrow balloon is set as two lines, `"lines": ["TAKA-", "HASHI"]`. It is never s
 
 English is read level: never turn a line sideways to fit a narrow
 balloon; rotate only what the source itself draws on a slant. `letter` marks type
-under 8 px (at a page about 1170 px high) TOO SMALL, and a region that does not fit
-even condensed NOT LETTERED: the source lettering is put back there when the region has
-`"like"`, and the region is left empty when it has not. So read `letter`'s last line
+under 8 px (at a page about 1170 px high) TOO SMALL. It narrows type to 95% or 90% of
+its width when that is what a line needs, and no further: narrower than that the
+upright strokes thin and the line looks squeezed. A region that does not fit at 90% is
+NOT LETTERED, and its line says how far off it is: about what share too long at
+`min_size`, about how many characters to cut, and the size the wording would set at as
+written. Reword by those numbers. The
+source lettering is put back there when the region has `"like"`, and the region is left
+empty when it has not. The one exception is yours to state, on that region only, for a
+line that truly cannot be reworded (a name, a title): `"scale_x": 0.85`. `letter` sets
+it and prints SQUEEZED beside it; a `scale_x` in `defaults` or a style is ignored. So read `letter`'s last line
 after every run, and after any change of style or face re-run it on every page. A
 region that still does not fit is reported for review; it is never boxed.
 
@@ -570,6 +599,26 @@ in `fonts/`, one folder per family with its licence file.
 
 Any file name works as a `"font"` too, and a job can remap roles with `"fonts": {"shout": "LuckiestGuy-Regular.ttf"}`.
 
+**What the typesetter does with the face.** These are done for you; do not work round them.
+- *Kerning.* `letter` reads each face's own pair kerning from the font file (so LT, AV and
+  TO close up as the face's designer set them) and uses the same numbers to measure a line
+  and to draw it. The result does not depend on the machine. Its last lines name the
+  typesetter version and each face's kerning source, and `final.png.letter.json` records
+  them under `"typesetter"`. A page lettered by an older version re-sets with slightly
+  different sizes and breaks: after an upgrade, re-run `letter` on every page of a chapter,
+  not on some.
+- *The capital I.* Lettering is all capitals, and a lettering face has two capital I's: one
+  with a bar across its top and foot, and a plain stroke. The barred one is for the pronoun
+  "I", its contractions (I'M, I'LL, I'D, I'VE) and initials or acronyms; inside any other
+  word it is the best-known mark of amateur lettering. Write the text normally. In a face
+  that keeps the plain stroke on its lowercase key (the faces made for lettering do; the
+  tool looks at the glyphs, not the name), `letter` sets the plain stroke inside words and
+  keeps the bar where it belongs. Dotted initials (F.B.I.) and a short list of common
+  initialisms keep their bars; name the series' own in the job or in `styles.json`:
+  `"acronyms": ["IRS"]`. A face with no plain stroke, which includes the bundled Comic Neue,
+  is set as it is and `letter` says so once: nothing is faked. `"plain_i": false` in a
+  region or in `defaults` turns the rule off.
+
 Styling a region:
 - `"fill"`: any colour (`"#111"`, `"white"`, `[r,g,b]`) or `"auto"` (dark on a light ground, light on a dark one).
 - `"stroke": {"width": 2, "color": ...}`: an outline in any colour, or `"auto"`: the
@@ -718,8 +767,10 @@ From the repository root, `pytest` runs every check that needs no model: the too
 (`tools/selftest_surface.py`, `tools/selftest_readback.py`, `tools/pack.py selftest`) and the restore
 backends against a stand-in worker. Run it before and after any change to `tools/`.
 
-The typesetter has no fixture-based regression check in this repository yet. After changing
-`mtlib/letter.py`, compare by hand: `letter --dry-run` with the tools before and after the change on a
+The typesetter's layout (kerning, widths, what Pillow is asked to draw) is checked by
+`tests/test_typeset.py`; it has no fixture set of whole pages yet. A change to `mtlib/letter.py` or
+`mtlib/typeface.py` that can move a size or a break in an unchanged job raises `TYPESETTER_VERSION` in
+`typeface.py` and adds a line to the list above it. After such a change, also compare by hand: `letter --dry-run` with the tools before and after the change on a
 few finished pages of your own (their `job.json` and masks), and the sizes and line breaks must be
 identical unless the change was meant to move them. Lettering on a surface is the exception:
 `tools/selftest_surface.py` letters made-up boards through `mt letter` and measures that the lettering

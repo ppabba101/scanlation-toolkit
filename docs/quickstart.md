@@ -66,6 +66,17 @@ python skills/manga-localize/tools/review.py serve work/run
 Expect a full page with several sound effects to take a strong model 30 to 70 minutes and dozens of tool calls
 the first time. That is the method working, not a hang. See [results.md](results.md).
 
+To see how much English each balloon of that page holds, once the agent has made the balloon masks:
+
+```bash
+python skills/manga-localize/tools/mt.py capacity work/p001/source.png --job work/p001/job.json --words 12,20
+```
+
+It prints, per balloon, the characters, words and lines that set at the balloon's size and the size a longer
+line would come down to, and writes `capacity.json` beside the job. The agents use it to choose between two
+wordings. The count is rough (in a narrow balloon one long word decides), it has been tried on drawn test pages
+only, and it is not a limit to cut a line down to: a line that has to be longer is set smaller.
+
 ## 3. A chapter or a series, with the runner
 
 Put each chapter's pages in its own folder (file names in reading order), then:

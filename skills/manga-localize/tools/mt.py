@@ -24,7 +24,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from mtlib import balloons, budget, doctor, erase, lama, letter, lint, masks, model, probe, read, style, surface, tiles, verify, view  # noqa: E402
+from mtlib import balloons, budget, capacity, doctor, erase, lama, letter, lint, masks, model, probe, read, style, surface, tiles, verify, view  # noqa: E402
 from mtlib import judge  # noqa: E402
 
 
@@ -241,6 +241,33 @@ def main() -> None:
     s.add_argument("--only", help="comma-separated region ids"); s.add_argument("--dry-run", action="store_true")
     s.add_argument("--layer-out"); s.add_argument("--report"); s.add_argument("--debug")
     s.set_defaults(fn=letter.cmd_letter)
+
+    s = sub.add_parser("capacity", formatter_class=argparse.RawDescriptionHelpFormatter,
+                       help="before translating: how many characters and lines of English each balloon holds at the dialogue size",
+                       description="How much English each balloon holds, measured by the typesetter itself before the English is written.\n"
+                                   "For every region with a shape it prints, and writes as JSON: the characters, words and lines of ordinary\n"
+                                   "English that set at the dialogue size, and the size a longer line would come down to.",
+                       epilog="example:\n"
+                              "  mt capacity work/clean.png --job job.json --words 12,20 --out work/capacity.json\n"
+                              "  mt capacity source.png --mask masks/b1.int.png --mask masks/b2.int.png --font dialogue --size 14\n\n"
+                              "The size is each region's own largest size (from its \"like\" source lettering, its style's or the job's\n"
+                              "max_size) unless --size is given. A line within the figure sets at that size when `letter` is run with\n"
+                              "the same job.\n\n"
+                              "Characters are a rough unit: letters differ in width and lines break differently, so two lines of one\n"
+                              "length can fit differently. The figure is for choosing between two wordings. Meaning is never cut to\n"
+                              "meet it: a line that must be longer is set smaller, or reported, and that is the right outcome.")
+    s.add_argument("image", help="the page (any version of it: only its size is used, and the job's source page for \"like\")")
+    s.add_argument("--job", help="job.json whose regions have a \"shape\"; their text may still be empty")
+    s.add_argument("--mask", action="append", help="or a balloon interior mask, once per balloon (the id is the file's name up to its first dot)")
+    s.add_argument("--only", help="comma-separated region ids")
+    s.add_argument("--size", type=float, help="measure at this size in page px (the chapter's dialogue size) instead of each region's own largest size")
+    s.add_argument("--words", help="also say what size a line of this many words would set at, e.g. 12,20 (default: one and a half times and twice what the region holds)")
+    s.add_argument("--font", help="with --mask: the role or font file to measure in (default: the dialogue role)")
+    s.add_argument("--style", help="with --mask: a style from styles.json to measure in")
+    s.add_argument("--min-size", type=float, help="smallest size a longer line may come down to (default: the job's, else 8)")
+    s.add_argument("--margin", type=float, help="clear space kept inside the shape's edge, px (default: the job's, else 4)")
+    s.add_argument("--out", help="JSON to write (default: capacity.json beside the job, or in this folder with --mask)")
+    s.set_defaults(fn=capacity.cmd_capacity)
 
     s = sub.add_parser("stylecheck", help="across a chapter's pages: which style or face each page used, and where pages disagree")
     s.add_argument("chapter", help="chapter folder holding <page>/job.json (and styles.json)")
