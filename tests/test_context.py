@@ -185,3 +185,10 @@ def test_init_leaves_a_series_file_that_is_already_there(tmp_path):
     (tmp_path / "run" / "series.md").write_text("mine\n")
     rig.init(str(tmp_path / "run"), str(tmp_path / "pages"))
     assert (tmp_path / "run" / "series.md").read_text() == "mine\n"
+
+
+def test_a_note_that_is_not_valid_text_does_not_stop_a_group_from_starting(tmp_path):
+    root = make_run(tmp_path, chapters=(("ch1", 1),))
+    (root / "context").mkdir()
+    (root / "context" / "ch1.md").write_bytes(b"On stage: Aya \xff\xfe and the baker.")
+    assert "On stage: Aya" in brief(root)

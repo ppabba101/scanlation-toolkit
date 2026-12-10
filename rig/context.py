@@ -52,7 +52,7 @@ def path(run, chapter):
 def carry_in(run, chapter):
     """(the chapter's carry-in as it will be given, its length in words before any cut). ("", 0) when there is none."""
     try:
-        with open(path(run, chapter), encoding="utf-8") as f:
+        with open(path(run, chapter), encoding="utf-8", errors="replace") as f:
             text = plain(f.read())
     except OSError:
         return "", 0
@@ -125,13 +125,29 @@ def _stage(run, name, nxt, pages, d):
         f.write(gl)
     notes = ""
     if s["notes"] and os.path.exists(run.path(s["notes"])):
-        with open(run.path(s["notes"]), encoding="utf-8") as f:
+        with open(run.path(s["notes"]), encoding="utf-8", errors="replace") as f:
             notes = plain(f.read())
     if notes:
         with open(os.path.join(d, "series.md"), "w", encoding="utf-8") as f:
             f.write(notes + "\n")
     with open(os.path.join(d, "brief.txt"), "w", encoding="utf-8") as f:
         f.write(_brief(run, name, nxt, len(pages), d))
+
+
+def _stop(p):
+    """End the agent and everything it started: it runs in its own process group, as a page agent does."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        for _ in range(20):
+            p.poll()                                                # collect the shell, or the group never reads as gone
+            try:
+                os.killpg(p.pid, 0)
+            except (ProcessLookupError, PermissionError):
+                return
+            time.sleep(0.1)
 
 
 def _agent(run, cmd, d):
@@ -144,26 +160,19 @@ def _agent(run, cmd, d):
     try:
         p.wait(timeout=float(run.cfg["run"]["max_minutes"]) * 60)
         return True
-    except (subprocess.TimeoutExpired, KeyboardInterrupt) as e:     # the agent and everything it started
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(p.pid, sig)
-                p.wait(timeout=5)
-                break
-            except (ProcessLookupError, PermissionError):
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        if isinstance(e, KeyboardInterrupt):
-            raise
+    except subprocess.TimeoutExpired:
+        _stop(p)
         return False
+    except KeyboardInterrupt:                                       # Ctrl-C on the skim must not leave its agent running
+        _stop(p)
+        raise
 
 
 def _text(p):
     try:
-        with open(p, encoding="utf-8") as f:
+        with open(p, encoding="utf-8", errors="replace") as f:
             return plain(f.read())
-    except (OSError, UnicodeDecodeError):
+    except OSError:
         return ""
 
 
@@ -222,7 +231,7 @@ def _skim(run, cmd):
                              f"{os.path.join(d, 'agent.log')}, fix the agent command in run.toml, and run `run.py skim` again: "
                              "chapters already skimmed are not redone."
                              + (f" Or write {path(run, nxt)} yourself, and the skim carries on from there." if nxt else ""))
-                line.append(f"{len(pages)} pages skimmed in {(time.time() - t0) / 60:.0f} min;")
+                line.append(f"{len(pages)} page{'' if len(pages) == 1 else 's'} skimmed in {(time.time() - t0) / 60:.0f} min;")
             new = run.merge_glossary(d, "skim:" + name)
             with open(done, "w") as f:
                 json.dump({"pages": len(pages), "words": count(_text(made)), "new_glossary": new, "at": int(time.time())}, f)
