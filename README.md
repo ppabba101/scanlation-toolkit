@@ -45,7 +45,7 @@ quality depends on the agent you give it.
 | `skills/manga-localize/tools/review.py` | Human review: notes on regions, free re-typesetting, agent fixes, accept, undo, a proofreading sheet |
 | `skills/scan-clean/` | Cleaning and upscaling raw scans before lettering |
 | `rig/` | The chapter runner (`run.py`), an optional scheduler for subscription allowances (`schedule.py`), agent wrappers |
-| `docs/` | Quickstart, review, compute, gateway, scheduling, results |
+| `docs/` | Quickstart, review, the library of archives, compute, gateway, scheduling, results |
 | `tests/` | The test suite (no model, no paid call), one opt-in paid smoke test, and the release gate |
 
 ## How a page is done

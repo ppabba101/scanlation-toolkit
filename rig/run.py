@@ -60,7 +60,9 @@ DEFAULTS = {
                "skill": ""},
     "restore": {"backend": "local", "local_slots": 0, "local_max_px": 0},
     "stop": {"command": "", "every_seconds": 300},
-    "pack": {"preset": "", "format": "cbz", "series": ""},
+    "pack": {"preset": "", "format": "cbz", "series": "", "layout": "series", "cover": "", "translator": "machine translation",
+             "language": "en", "tags": ["machine translated"], "summary": "", "web": "", "count": 0, "date": "finished", "notes": "",
+             "rights": "", "require": "none"},
     "notify": {"command": ""},
     "schedule": {"stop_at": 95.0, "margin": 1.25, "min_hours_left": 0.75, "end_before_reset_minutes": 45},
     "context": {"max_words": 150, "skim_command": "", "skim_height": 1400},
@@ -139,7 +141,16 @@ command = ""               # optional: run every few minutes; a non-zero exit st
 # workers = 8
 
 [pack]
-preset = ""                # e.g. "lossless": pack each finished chapter into library/<chapter>.cbz; empty = off
+preset = ""                # e.g. "lossless": pack each finished chapter into a reader archive under library/; empty = off
+series = ""                # the series title as a reader app should show it. With it, archives go to
+                           # library/<series>/<chapter>.cbz with a cover.jpg; without it, to library/<chapter>.cbz
+translator = "machine translation"   # shown by reader apps beside every chapter; the runner adds whether a person
+                           # reviewed the pages. Change the words if a person translated; "" leaves the tag out
+tags = ["machine translated"]        # reader apps can filter on these
+rights = ""                # one sentence of your own on your right to these pages; kept in each archive's record of
+                           # how it was made. More settings (language, summary, count, cover...): docs/library.md
+require = "none"           # "sampled": pack a chapter only once a person has approved every page of its review sample
+                           # (`review.py sample`); "approved": only once every page is approved; "none": when it is done
 
 [notify]
 command = ""               # optional: run when the run ends or pauses itself, with the message in $RIG_MESSAGE
@@ -630,36 +641,10 @@ class Run:
                 dump(sheet, sp)
 
     def pack(self, q):
-        """Pack every chapter whose groups are all done and that has no archive yet."""
-        preset = self.cfg["pack"]["preset"]
-        if not preset:
-            return
-        packed = load(os.path.join(self.root, "packed.json"), {})
-        titles = load(os.path.join(self.root, "titles.json"), {})
-        for ch in sorted({g["chapter"] for g in q}, key=nat):
-            gs = [g for g in q if g["chapter"] == ch]
-            stamp = max(g.get("ended", 0) for g in gs)
-            if any(g["status"] != "done" for g in gs) or packed.get(ch) == stamp or (ch, stamp) in self._pack_failed:
-                continue
-            out = os.path.join(self.root, "library", f"{ch}.{self.cfg['pack']['format']}")
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            cmd = [self.python, os.path.join(self.skill, "tools", "pack.py"), "make", os.path.join(self.out, ch), "--out", out,
-                   "--preset", preset, "--format", self.cfg["pack"]["format"], "--manga", "--force"]
-            if self.cfg["pack"]["series"]:
-                cmd += ["--series", self.cfg["pack"]["series"]]
-            if titles.get(ch):
-                cmd += ["--title", titles[ch]]
-            try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
-            except subprocess.TimeoutExpired:
-                r = subprocess.CompletedProcess(cmd, 1, "", "packing took over 30 minutes")
-            if r.returncode == 0:
-                packed[ch] = stamp
-                dump(packed, os.path.join(self.root, "packed.json"))
-                self.say("packed", ch, "->", os.path.relpath(out, self.root))
-            else:
-                self.say("packing", ch, "failed (it is tried again the next time the runner starts):", (r.stderr or r.stdout).strip()[-200:])
-                self._pack_failed.add((ch, stamp))                  # not again every pass
+        """Pack every chapter whose groups are all done and whose archive is missing or out of date. The layout, the
+        labels a reader app shows and the record inside each archive are rig/library.py's."""
+        import library
+        library.pack_ready(self, q)
 
     # ---- the loop
     def stop_command(self):

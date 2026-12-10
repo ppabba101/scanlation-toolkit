@@ -154,7 +154,13 @@ settles each with a rule.
    registers against the glossary. Re-lettering from a job file is free.
 6. **Review.** `tools/review.py serve RUN_DIR`. The reviewer's time is the one cost that
    does not parallelise: at a minute a page, 2,000 pages is 33 hours, so the order in
-   which pages are shown matters more than anything else on this list.
+   which pages are shown matters more than anything else on this list. When every page
+   cannot be read, `tools/review.py sample RUN --rate 10 --seed 7` marks one page in ten of
+   every chapter, chosen by the seed alone, to be read in full whatever the checks found;
+   `sample RUN` then counts, by chapter and by agent lane, how many sampled pages a person
+   passed and how many had a confirmed defect. It estimates how many pages are bad; it
+   does not find them (`docs/review.md`). `[pack] require = "sampled"` keeps a chapter out
+   of the library until its sampled pages are approved (`docs/library.md`).
 
 ## Parallelism: what actually limits it
 
@@ -201,6 +207,7 @@ python tools/pack.py make out/c203 --out "Series v18 c203 - Title.cbz"     # byt
 python tools/pack.py make library/*.cbz --out-dir small --target-mb 10     # each at most 10 MB
 python tools/pack.py make a.cbz --format cb7 --preset lossless             # other container, lossless WebP
 python tools/pack.py info library/*.cbz
+python tools/pack.py verify library/c203.cbz --pages out/c203 --preset lossless   # the archive holds those pages
 python tools/pack.py selftest
 ```
 
@@ -216,6 +223,17 @@ python tools/pack.py selftest
   stored grey by the lossy settings; "lossless" keeps every pixel as it was.
 - An archive is checked after writing (page count, every entry read back) and only then moved into
   place; a damaged page stops it with the page's name.
+- `verify` compares an archive with the finished pages it should hold, in order: count, size and
+  pixels. Every pixel for `original` and `lossless`; for a lossy preset, block averages within 24
+  grey levels of 255 (a wrong, missing, reordered or reworded page fails; a change of a few pixels
+  passes). It exits 1 naming the first page that differs. The runner runs it on every archive.
+- What a reader app is told: `--translator` (readers show it beside each chapter; say there that a
+  machine translated the pages and whether a person reviewed them), `--language`, `--tags`,
+  `--summary`, `--count`, `--web`, `--date`, `--notes`. A tag with no value is left out.
+  `--provenance FILE` stores a JSON record of how the pages were made as `provenance.json`;
+  `--source-type compositeWithTrainedAlgorithmicMedia` writes that IPTC source type into each
+  re-encoded page's XMP (not into pages kept byte for byte by `--preset original`). The runner
+  sets all of these from `[pack]` in `run.toml`: see `docs/library.md`.
 
 ## Not yet run
 

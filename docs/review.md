@@ -149,6 +149,53 @@ finding about a line that has been reworded since it was made is not filed.
 - **What it cannot do.** It sees one page and nothing of earlier ones. It is shown the English and can be led by
   it. Its own Japanese may be the weaker reading. It says nothing about style, voice or whether a joke survived.
 
+## A sample to read in full
+
+The viewer shows flagged pages first, so the pages nobody reads are the ones the automatic checks liked. A check
+can be wrong in the same way on every page, and you would never see it. A sample answers that: pages chosen by
+chance, read in full whatever the checks said.
+
+```bash
+review.py sample RUN --rate 10 --seed 7     # one page in ten of every chapter, at least one a chapter
+review.py sample RUN                        # how the sample is doing
+```
+
+The pages are chosen from the seed, the rate and the page names alone. The same three always give the same
+pages, so anyone can check the draw was not steered, and nothing found on a page can move it in or out. Leave
+`--seed` out and one is made up and printed. Pages finished later join the sample by the same rule. The viewer
+marks sampled pages, can list them alone ("the sample only"), and says on each one to read the whole page.
+
+For each sampled page the outcome is yours:
+
+- **passed**: you approved it and confirmed no problem on it.
+- **defect**: you confirmed at least one problem (a note of your own, or a check's finding you confirmed). It
+  stays a defect after the fix is accepted: the count is of what the agent delivered, not of what is left.
+- **not checked**: neither yet. A finding nobody confirmed is not a defect.
+
+```
+chapter  pages  sampled  passed  defect  not checked   could have a defect
+ch1         20        4       4       0            0   0 to 11 of 20 pages
+ch3         22        5       1       1            3   1 to 21 of 22 pages
+
+lane     pages  sampled  passed  defect  not checked   could have a defect
+codex       42        9       5       1            3   1 to 25 of 42 pages
+```
+
+What this can and cannot tell you:
+
+- A sample **estimates how many pages have a defect. It does not find them.** Four clean pages of twenty leave
+  room for up to eleven bad ones among the sixteen you did not read; that is what "0 to 11 of 20 pages" says.
+- **Small samples give wide ranges.** The report prints counts and a range in pages, never a percentage: "0 of 4"
+  is not "0%". To narrow the range, sample more (a lower `--rate`), or read every page.
+- The range assumes the sampled pages were read as carefully as it says, and it is exact only by chapter. The
+  sample is drawn by chapter, so a lane's range is rougher.
+- Drawing a new sample (`--rate` again) replaces the old one; both draws stay in the log, and approvals stand.
+  Drawing again until the numbers look better defeats the purpose.
+- This was tried on made-up page lists and drawn pages only, not on a real run.
+
+With `[pack] require = "sampled"` in `run.toml` the runner keeps a chapter out of the library until every sampled
+page of it is approved; `"approved"` waits for every page. See [library.md](library.md).
+
 ## From a terminal (and for an agent taking dictation)
 
 ```bash
@@ -165,6 +212,7 @@ review.py revert RUN n12
 review.py rule RUN --was Kousaku --en Kosaku --section characters
 review.py fix RUN             # stage the agent notes, run run.toml's agent command on them, check the result
 review.py approve RUN ch1/012
+review.py sample RUN --rate 10 --seed 7    # one page in ten of every chapter to read in full; no --rate: the tally
 review.py prune RUN           # approved pages give up their kept plates
 ```
 
@@ -175,7 +223,8 @@ the page itself: the checks and the record are the point.
 
 Everything is under `RUN/review/`: `pages.json` (the page list), `notes.jsonl` (the append-only log: notes,
 status changes, verdicts, rules), `candidates/<note>/` (before, after, the patched job), `versions/<page>/<hash>/`
-(the page, job and inventory before each accept), `jobs/<job>/` (agent fix folders). The log is the record; state is folded from it on every
+(the page, job and inventory before each accept), `jobs/<job>/` (agent fix folders). The sample is one line in
+the log (its rate and seed); which pages it means is worked out from that each time. The log is the record; state is folded from it on every
 read. These files hold page images and their text: keep them as private as the pages.
 
 ## Limits, stated plainly

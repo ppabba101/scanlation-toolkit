@@ -12,7 +12,7 @@
 select,input,textarea,button{font:inherit;color:var(--text);background:#2a2d33;border:1px solid var(--line);border-radius:5px;padding:5px 7px}
 textarea{width:100%;resize:vertical}button{cursor:pointer}button.primary{background:var(--accent);color:#06121f;border-color:var(--accent)}
 .pg{padding:3px 6px;border-radius:4px;cursor:pointer;display:flex;justify-content:space-between;gap:6px}.pg:hover{background:#2a2d33}.pg.cur{background:#31445c}
-.dot{font-size:11px;color:var(--dim)}.dot.ok{color:var(--ok)}.dot.n{color:var(--warn)}
+.dot{font-size:11px;color:var(--dim)}.dot.ok{color:var(--ok)}.dot.n{color:var(--warn)}.smp{font-size:10px;color:var(--accent);border:1px solid var(--accent);border-radius:8px;padding:0 5px;margin-left:5px}#samp{color:var(--accent);margin:4px 0}
 h3{margin:14px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--dim)}
 .chips{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}.chip{padding:3px 8px;border:1px solid var(--line);border-radius:12px;cursor:pointer}.chip.on{background:var(--accent);color:#06121f;border-color:var(--accent)}
 .note{border:1px solid var(--line);border-radius:6px;padding:7px;margin:6px 0}.note .st{font-size:11px;padding:1px 6px;border-radius:9px;background:#3a3d44}
@@ -24,6 +24,7 @@ h3{margin:14px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.05e
 <div id="side">
   <div class="row"><select id="chapter"></select></div>
   <div class="row"><label><input type="checkbox" id="risk"> most to look at first</label></div>
+  <div class="row" id="srow" style="display:none"><label><input type="checkbox" id="sonly"> the sample only</label></div>
   <div id="progress" class="dim"></div>
   <div id="pages"></div>
   <h3>Keys</h3>
@@ -32,6 +33,7 @@ h3{margin:14px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.05e
 <div id="stage"><div id="wrap"><img id="img" alt=""><div id="drag"></div></div></div>
 <div id="panel">
   <div class="row"><b id="title"></b><span id="appr" class="dot"></span><button id="approve">Approve page</button></div>
+  <div id="samp"></div>
   <div id="form" style="display:none">
     <h3>New note <span id="reg" class="dim"></span></h3>
     <div class="ja" id="ja"></div>
@@ -49,23 +51,24 @@ h3{margin:14px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.05e
 </div>
 <script>
 const $=id=>document.getElementById(id), api=async(p,b)=>{const r=await fetch(p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j};
-let pages=[],kinds={},cur=null,state=null,sel=null,kind='wording',showSrc=false;
+let pages=[],kinds={},cur=null,state=null,sel=null,kind='wording',showSrc=false,sample=null,sset=new Set();
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function say(t){$('msg').textContent=t||''}
-async function loadPages(keep){const d=await api('/api/pages');pages=d.pages;kinds=d.kinds;
+async function loadPages(keep){const d=await api('/api/pages');pages=d.pages;kinds=d.kinds;sample=d.sample||null;sset=new Set(sample?sample.pages:[]);$('srow').style.display=sample?'':'none';
   const chs=[...new Set(pages.map(p=>p.chapter))];const c=$('chapter');const was=c.value;c.innerHTML=chs.map(x=>`<option>${esc(x)}</option>`).join('');if(chs.includes(was))c.value=was;
   $('section').innerHTML=d.sections.map(s=>`<option>${s}</option>`).join('');
   $('kinds').innerHTML=Object.keys(kinds).map((k,i)=>`<span class="chip" data-k="${k}" title="${esc(kinds[k])}">${i+1} ${k}</span>`).join('');
   drawList();if(!keep&&list().length)open(list()[0].id)}
-function list(){let l=pages.filter(p=>p.chapter===$('chapter').value);if($('risk').checked)l=[...l].sort((a,b)=>(b.open-a.open)||(a.approved-b.approved));return l}
+function list(){let l=pages.filter(p=>p.chapter===$('chapter').value);if(sample&&$('sonly').checked)l=l.filter(p=>sset.has(p.id));if($('risk').checked)l=[...l].sort((a,b)=>(b.open-a.open)||(a.approved-b.approved));return l}
 function drawList(){const l=list(),all=pages.filter(p=>p.chapter===$('chapter').value);
-  $('progress').textContent=`${all.filter(p=>p.approved).length} of ${all.length} approved · ${all.reduce((s,p)=>s+p.open,0)} notes to settle`;
-  $('pages').innerHTML=l.map(p=>`<div class="pg${cur===p.id?' cur':''}" data-id="${esc(p.id)}"><span>${esc(p.stem)}</span><span class="dot ${p.approved?'ok':p.open?'n':''}">${p.approved?'approved':p.open?p.open+(p.applied?' ('+p.applied+' to judge)':''):p.lapsed?'changed since approval':''}</span></div>`).join('')}
+  const sm=all.filter(p=>sset.has(p.id));
+  $('progress').textContent=`${all.filter(p=>p.approved).length} of ${all.length} approved · ${all.reduce((s,p)=>s+p.open,0)} notes to settle`+(sample?` · sample: ${sm.filter(p=>p.approved).length} of ${sm.length} approved`:'');
+  $('pages').innerHTML=l.map(p=>`<div class="pg${cur===p.id?' cur':''}" data-id="${esc(p.id)}"><span>${esc(p.stem)}${sset.has(p.id)?'<span class="smp" title="in the sample: read the whole page">sample</span>':''}</span><span class="dot ${p.approved?'ok':p.open?'n':''}">${p.approved?'approved':p.open?p.open+(p.applied?' ('+p.applied+' to judge)':''):p.lapsed?'changed since approval':''}</span></div>`).join('')}
 async function open(id){cur=id;closeForm();state=await api('/api/page?id='+encodeURIComponent(id));showSrc=false;setImg();drawList();draw();
   const el=document.querySelector('.pg.cur');if(el)el.scrollIntoView({block:'nearest'})}
 const imgUrl=src=>`/img?page=${encodeURIComponent(cur)}&which=${src?'source':'final'}&v=${src?'source':encodeURIComponent(state.page.sha256||Date.now())}`;
 function setImg(){$('img').src=imgUrl(showSrc);if(state.page.has_source&&!showSrc)new Image().src=imgUrl(true)}
-function draw(){const p=state.page;$('title').textContent=p.id;$('appr').textContent=p.approved?'approved':'';$('appr').className='dot '+(p.approved?'ok':'');$('approve').textContent=p.approved?'Withdraw approval':'Approve page';const t=Date.now();
+function draw(){const p=state.page;$('title').textContent=p.id;$('samp').textContent=sset.has(p.id)?`In the sample (1 page in ${sample.rate}, seed ${sample.seed}): read the whole page before you approve it, whatever the checks found.`:'';$('appr').textContent=p.approved?'approved':'';$('appr').className='dot '+(p.approved?'ok':'');$('approve').textContent=p.approved?'Withdraw approval':'Approve page';const t=Date.now();
   drawBoxes();const order={applied:0,'needs-info':1,proposed:2,failed:3,stale:3,open:4,staged:5};
   const ns=[...state.notes].sort((a,b)=>(order[a.status]??9)-(order[b.status]??9));
   $('notes').innerHTML=ns.map(n=>{const last=n.history.length?n.history[n.history.length-1]:{},e=n.evidence||{};
@@ -114,7 +117,7 @@ async function approve(next){try{const l=list(),i=l.findIndex(p=>p.id===cur),aft
   await api('/api/verdict',{page:cur,verdict:!next&&state.page.approved?'unapproved':'approved'});say('');await loadPages(true);open(next&&after?after:cur)}catch(e){say(e.message)}}
 function step(d){const l=list(),i=l.findIndex(p=>p.id===cur);if(l[i+d])open(l[i+d].id)}
 $('img').onload=()=>state&&drawBoxes();window.onresize=()=>state&&drawBoxes();
-$('chapter').onchange=()=>{drawList();if(list().length)open(list()[0].id)};$('risk').onchange=drawList;
+$('chapter').onchange=()=>{drawList();if(list().length)open(list()[0].id)};$('risk').onchange=drawList;$('sonly').onchange=()=>{drawList();const l=list();if(l.length&&!l.some(p=>p.id===cur))open(l[0].id)};
 $('pages').onclick=e=>{const p=e.target.closest('.pg');if(p)open(p.dataset.id)};
 $('kinds').onclick=e=>{const c=e.target.closest('.chip');if(c)setKind(c.dataset.k)};
 ['replace','en'].forEach(i=>$(i).oninput=cost);document.querySelectorAll('[name=size]').forEach(r=>r.onchange=cost);

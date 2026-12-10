@@ -22,6 +22,8 @@ finished page until the reviewer accepts it.
   review.py sheet RUN [CHAPTER] --out FILE | --read FILE   the chapter's lines as a text file to proofread; read it back and
                                       every line you changed becomes a note (typeset lines are then re-set for free)
   review.py approve RUN PAGE...       the page is done; lapses by itself if the page image changes later
+  review.py sample RUN [--rate N [--seed S]]   mark one page in N of every chapter, chosen by the seed, to be read in full;
+                                      with no --rate: how many sampled pages passed or had a defect, by chapter and by lane
   review.py rule RUN --en RIGHT [--was WRONG]... [--ja SOURCE] [--section terms]   lock a rendering and find it on every page
   review.py stage RUN [--pages 4]     a folder and brief for an agent, from the notes that need one
   review.py ingest RUN JOB            check what the agent did and turn it into candidates
@@ -59,6 +61,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from mtlib import who  # noqa: E402
+from mtlib import sampling  # noqa: E402
 from mtlib.letter import shape_mask  # noqa: E402
 from mtlib.judge import review_flags as translation_flags  # noqa: E402
 
@@ -1120,7 +1123,7 @@ def make_handler(rv):
                 if u.path == "/favicon.ico":
                     return self.send(204, b"", "image/x-icon")
                 if u.path == "/api/pages":
-                    return self.send(200, {"pages": rv.summary(), "kinds": KINDS, "sections": SECTIONS})
+                    return self.send(200, {"pages": rv.summary(), "kinds": KINDS, "sections": SECTIONS, "sample": sampling.view(rv.root)})
                 if u.path == "/api/page":
                     return self.send(200, rv.page_state(q["id"]))
                 if u.path == "/img" and "page" in q:
@@ -1221,6 +1224,9 @@ def main(argv=None):
     cmd("confirm", (["notes"], {"nargs": "+"}))
     cmd("dismiss", (["notes"], {"nargs": "+"}))
     cmd("approve", (["pages"], {"nargs": "+"}), (["--undo"], {"action": "store_true"}))
+    cmd("sample", (["--rate"], {"type": int, "metavar": "N", "help": "one page in N of every chapter (at least one a chapter)"}),
+        (["--seed"], {"metavar": "S", "help": "any word or number: the same seed and rate always choose the same pages"}),
+        (["--json"], {"action": "store_true"})).epilog = "example: review.py sample RUN --rate 10 --seed 7"
     cmd("rule", (["--en"], {"required": True}), (["--was"], {"action": "append", "default": []}), (["--ja"], {"default": ""}),
         (["--section"], {"default": "terms", "choices": list(SECTIONS)}))
     cmd("stage", (["--pages"], {"type": int, "default": 4}))
@@ -1305,6 +1311,8 @@ def main(argv=None):
             for pid in a.pages:
                 rv.approve(pid, undo=a.undo)
                 print(f"{pid}: {'approval withdrawn' if a.undo else 'approved'}")
+        elif a.cmd == "sample":
+            print("\n".join(sampling.command(rv.root, rv.add, a.rate, a.seed, a.json)))
         elif a.cmd == "rule":
             rid, free, drawn = rv.rule(a.en, a.was, a.ja, a.section)
             print(f"{rid}: locked in the glossary; {free} typeset line(s) to re-set for free (`review.py apply`), {drawn} drawn effect(s) proposed (each costs image calls: confirm the ones you want)")
