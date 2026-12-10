@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .lint import EFFECT_ROLES, _is_effect, _split_name, _walk, broken_once
+from .lint import EFFECT_ROLES, _is_effect, _split_name, _walk, broken_once, name_breaks
 
 SQUEEZE = 0.90            # the narrowest a line is condensed to; below it the wording is too long for the balloon
 TIGHT_LEADING = 0.25      # (line pitch - capital height) / capital height. A guess: the typesetter's own setting gives 0.3 to 0.7
@@ -360,6 +360,10 @@ def layout_findings(report: dict, job: dict, base_dir: str, page_rgb: np.ndarray
         if names and len(b["lines"]) > 1:
             for name, hyphen in dict(_split_name(b["lines"], names)).items():
                 if not hyphen:
+                    continue
+                if name_breaks(b["lines"], name) > 1:
+                    add(b, "name-split", f"the name {name} was broken {name_breaks(b['lines'], name)} times: a name is broken ONCE, at a syllable, and only "
+                        f"where one line would be undersized; force two lines with \"lines\" or keep it whole")
                     continue
                 if not broken_once(b["lines"], name):
                     add(b, "name-split", f"the name {name} was hyphenated inside a longer line: a name is broken only when it stands alone and one line "

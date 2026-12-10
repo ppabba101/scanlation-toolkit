@@ -122,7 +122,12 @@ def test_a_forced_break_inside_a_glossary_name_is_reported():
     got = find({"regions": [region("b1", "x", lines=["HELLO HOSHI-", "GAKI, HOW ARE", "YOU TODAY?"])]}, glossary=gl)
     assert [(f["code"], f["level"]) for f in got if f["code"] == "name-split"] == [("name-split", "error")], got
     assert "stands alone" in got[0]["reason"]
-    ok = [["HOSHIGAKI-", "SAN IS LATE"], ["TESSA MARLOW", "IS LATE"], ["THE STUDENT", "COUNCIL MET"], ["TESSA", "IS HERE"]]
+    # broken twice, alone or in a longer line: the rule is to break a name ONCE
+    for lines in (["HO-", "SHI-", "GAKI!"], ["HELLO HO-", "SHI-", "GAKI, HOW ARE YOU?"]):
+        got = find({"regions": [region("b1", "x", lines=lines)]}, glossary=gl)
+        assert [(f["code"], f["level"]) for f in got] == [("name-split", "error")] and "broken 2 times" in got[0]["reason"], (lines, got)
+    ok = [["HOSHIGAKI-", "SAN IS LATE"], ["TESSA MARLOW", "IS LATE"], ["THE STUDENT", "COUNCIL MET"], ["TESSA", "IS HERE"],
+          ["HO-", "SHI-", "MOTO IS LATE"]]
     for lines in ok:
         assert find({"regions": [region("b1", "x", lines=lines)]}, glossary=gl) == [], lines
     assert find({"regions": [region("b1", "x", lines=["IT WAS TESSA", "MARLOW AGAIN"])]}) == [], "no glossary, no names"

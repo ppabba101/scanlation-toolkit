@@ -336,6 +336,32 @@ def broken_once(lines: list[str], name: str) -> bool:
     return len(full) == 2 and full[0].rstrip().endswith("-") and len(words) == 2 and words[0] + words[1] in parts
 
 
+def _hyphen_runs(lines: list[str], name: str) -> list[int]:
+    """For each word of the name that the lines carry over hyphenated breaks, how many breaks it is cut by:
+    HOSHI- / GAKI is one, HO- / SHI- / GAKI two. A line between two pieces holds that piece alone."""
+    toks = [[t for t in (re.sub(r"[^A-Za-z0-9]", "", w).upper() for w in ln.split()) if t] for ln in lines]
+    nw = [w for w in (re.sub(r"[^A-Za-z0-9]", "", w).upper() for w in re.split(r"[\s-]+", name)) if w]
+    runs = []
+    for i in range(len(lines) - 1):
+        if not toks[i] or not lines[i].rstrip().endswith("-") or toks[i][-1] in nw:
+            continue
+        word, j = toks[i][-1], i + 1
+        while j < len(lines) and toks[j]:
+            word += toks[j][0]
+            if len(word) >= 4 and word in nw:
+                runs.append(j - i)
+                break
+            if len(toks[j]) != 1 or not lines[j].rstrip().endswith("-"):
+                break
+            j += 1
+    return runs
+
+
+def name_breaks(lines: list[str], name: str) -> int:
+    """The most hyphenated breaks inside one word of the name (0 when it is not broken with a hyphen)."""
+    return max(_hyphen_runs(lines, name), default=0)
+
+
 def _split_name(lines: list[str], names: list[str]) -> list[tuple[str, bool]]:
     """Names broken by a line break: [(name, True when it was broken with a hyphen)]."""
     out = []
@@ -344,15 +370,13 @@ def _split_name(lines: list[str], names: list[str]) -> list[tuple[str, bool]]:
         a, b = [t for t in toks[i] if t], [t for t in toks[i + 1] if t]
         if not a or not b:
             continue
-        hyphen = lines[i].rstrip().endswith("-")
         for name in names:
             nw = [re.sub(r"[^A-Za-z0-9]", "", w).upper() for w in re.split(r"[\s-]+", name)]
             nw = [w for w in nw if w]
-            if hyphen and any(len(w) >= 4 and a[-1] + b[0] == w for w in nw) and a[-1] not in nw:
-                out.append((name, True))
             for k in range(1, len(nw)):
                 if a[-k:] == nw[:k] and b[:len(nw) - k] == nw[k:]:
                     out.append((name, False))
+    out += [(name, True) for name in names if _hyphen_runs(lines, name)]      # last: a hyphen inside the name is what is said
     return out
 
 
@@ -446,7 +470,10 @@ def text_findings(job: dict, inventory=None, glossary=None, dash: str | None = N
                         + ("above" if i else "below"), bool(i))
                     break
             for name, hyphen in dict(_split_name(lines, names)).items():
-                if hyphen and broken_once(lines, name):
+                if hyphen and name_breaks(lines, name) > 1:
+                    add(r, "name-split", "\n".join(lines), f"the name {name} is broken {name_breaks(lines, name)} times: break a name ONCE, at a syllable "
+                        f"(two lines, as \"lines\": [\"HOSHI-\", \"GAKI\"]), and only where one line would be undersized; else keep it whole")
+                elif hyphen and broken_once(lines, name):
                     # the remedy the name rule gives for a name that would be undersized on one line: a question
                     add(r, "name-split", "\n".join(lines), f"the name {name} is broken once with a hyphen: right where on one line it would be "
                         f"undersized (the typesetter prints UNDERSIZED for the one-line setting); where one line sets at a readable size, keep it on one",

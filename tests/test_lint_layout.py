@@ -185,6 +185,16 @@ def test_a_name_the_typesetter_hyphenated_is_reported(tmp_path):
     assert ("name-split", "b1", "error") in [(f["code"], f["region"], f["level"]) for f in got] and "Hoshigaki" in r.stdout, r.stdout
 
 
+def test_a_name_the_typesetter_broke_twice_is_an_error(tmp_path):
+    d = page(tmp_path, CLEAN[:1])
+    rep = json.load(open(d / "final.png.letter.json"))
+    rep["regions"][0].update(lines=["HO-", "SHI-", "GAKI"], shape_wh=[128, 330], src_glyph=60)     # even where one line is undersized
+    (d / "final.png.letter.json").write_text(json.dumps(rep))
+    (d / "glossary.json").write_text(json.dumps({"characters": [{"ja": "x", "en": "Hoshigaki"}]}))
+    got = [f for f in lint(d)[1] if f["code"] == "name-split"]
+    assert [f["level"] for f in got] == ["error"] and "broken 2 times" in got[0]["reason"] and "ONCE" in got[0]["reason"], got
+
+
 def test_a_name_broken_once_is_a_question_when_one_line_would_be_undersized(tmp_path):
     """The name rule tells the agent to break a name once where one line would be undersized. Lint then reported
     exactly that as an error. It is now asked about when one line would be undersized by the typesetter's own
