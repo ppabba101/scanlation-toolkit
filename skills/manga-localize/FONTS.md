@@ -71,9 +71,14 @@ a page's job then names a style, not a font:
 ```
 
 `letter` reads `styles.json` from the job's folder or the folder above it, applies the
-style's settings (the region's own keys still win), and prints a NOTE for a style that is
-not in the sheet, for a region with no style while a sheet exists, and for a font given by
-file name. Rules for the sheet, the same as for the glossary:
+style's settings (the region's own keys still win), and prints a NOTE for a region with no
+style while a sheet exists and for a font given by file name. A style a region names that
+is in no sheet it can find is an **error**: `letter` stops before setting anything and
+prints where it looked. It never sets such a region in a default face, because the same
+job would then give a different page in a folder that has the sheet and in one that has
+not. So a page folder copied or moved takes its `styles.json` with it. The letter report
+(`final.png.letter.json`, `"style_sheets"`) records which sheet was read and its digest.
+Rules for the sheet, the same as for the glossary:
 
 - Read it before lettering. Use it. Add a style when you meet lettering it does not cover.
 - NEVER change an existing style: other pages are already set in it. If one is wrong, say

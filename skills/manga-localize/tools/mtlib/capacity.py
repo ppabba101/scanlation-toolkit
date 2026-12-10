@@ -140,7 +140,7 @@ def cmd_capacity(a) -> None:
     if a.min_size or a.margin is not None:
         job["defaults"] = {**job.get("defaults", {}), **({"min_size": a.min_size} if a.min_size else {}),
                            **({"margin": a.margin} if a.margin is not None else {})}
-    defaults, styles = letter.load_sheet(job, base_dir)
+    defaults, styles, sheets = letter.load_sheet(job, base_dir)
     only = set(a.only.split(",")) if a.only else None
     try:
         asked = sorted({int(x) for x in a.words.split(",") if x.strip()}) if a.words else None
@@ -156,8 +156,7 @@ def cmd_capacity(a) -> None:
             continue
         if raw.get("skip") or "shape" not in raw or raw.get("quad") is not None or raw.get("mode") == "place":
             continue                                  # only what `letter` fits into a shape has a capacity
-        if raw.get("style") and raw["style"] not in styles:
-            print(f"  NOTE {raw['id']}: style {raw['style']!r} is not in the style sheet (known: {sorted(styles) or 'none'}); measured with the defaults")
+        letter.require_styles([raw], styles, sheets, base_dir)     # measured in a default face it would promise the wrong room
         r, st_def, fpath, _ = letter.resolve_region(raw, job, defaults, styles, base_dir, (H, W), src)
         r["_acronyms"] = acronyms
         mask, centred_on, _ = letter.place_in_shape(r, raw, base_dir, (H, W))

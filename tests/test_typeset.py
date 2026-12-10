@@ -499,3 +499,63 @@ def test_capacity_help_gives_an_example_and_says_what_the_number_is_for(tmp_path
     assert r.returncode == 0 and "mt capacity work/clean.png --job job.json" in r.stdout
     flat = " ".join(r.stdout.split())
     assert "Characters are a rough unit" in flat and "Meaning is never cut" in flat and "choosing between two wordings" in flat
+
+
+# ------------------------------------------------------------------------------------------------ style sheets
+
+def styled_page(d):
+    """A chapter folder with its style sheet, and one page folder under it whose job names styles from it."""
+    import hashlib
+    page = d / "ch1" / "p001"
+    page.mkdir(parents=True)
+    sheet = {"styles": {"raised-voice": {"font": "ComicNeue-BoldItalic.ttf", "max_size": 30},
+                        "speech": {"font": "ComicNeue-Regular.ttf", "max_size": 16}}}
+    (d / "ch1" / "styles.json").write_text(json.dumps(sheet))
+    job(page, [{"id": "a", "text": "Get back here", "style": "raised-voice", "shape": {"box": [20, 20, 380, 140]}},
+               {"id": "b", "text": "All right", "style": "speech", "shape": {"box": [20, 150, 380, 280]}}])
+    return page, hashlib.sha256((d / "ch1" / "styles.json").read_bytes()).hexdigest()
+
+
+def test_a_style_the_typesetter_cannot_find_is_an_error_not_a_default_face(tmp_path):
+    """A page copied out of its chapter folder left styles.json behind, and the identical job was set in the
+    default face at other sizes, with no warning and exit 0."""
+    import shutil
+    page, digest = styled_page(tmp_path)
+    r = mt(page, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = json.load(open(page / "out.png.letter.json"))
+    assert [x["font"] for x in got["regions"]] == ["ComicNeue-BoldItalic.ttf", "ComicNeue-Regular.ttf"]
+    assert got["style_sheets"] == [{"path": os.path.join("..", "styles.json"), "sha256": digest}]      # which sheet, and which version of it
+    assert "style sheet: " + os.path.join("..", "styles.json") in r.stdout
+    # the same page folder somewhere its sheet is not
+    copy = tmp_path / "elsewhere" / "p001"
+    shutil.copytree(page, copy, ignore=shutil.ignore_patterns("out.png*"))
+    r = mt(copy, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    assert r.returncode != 0 and not (copy / "out.png").exists() and not (copy / "out.png.letter.json").exists(), r.stdout + r.stderr
+    for said in ("'raised-voice'", "'speech'", "regions a, b", "no such file", "Nothing was set",
+                 str(copy / "styles.json"), str(tmp_path / "elsewhere" / "styles.json"), "one folder above"):
+        assert said in r.stderr, (said, r.stderr)
+    r = mt(copy, "capacity", "page.png", "--job", "job.json")                 # and capacity would promise the wrong room
+    assert r.returncode != 0 and "'raised-voice'" in r.stderr and not (copy / "capacity.json").exists()
+    # a region that is not being set does not stop the page
+    r = mt(copy, "letter", "page.png", "--job", "job.json", "--out", "out.png", "--only", "none-of-them")
+    assert r.returncode == 0, r.stderr
+    shutil.copy(tmp_path / "ch1" / "styles.json", copy / "styles.json")       # the sheet beside the job is found as well
+    r = mt(copy, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    assert r.returncode == 0 and json.load(open(copy / "out.png.letter.json"))["style_sheets"] == [{"path": "styles.json", "sha256": digest}]
+
+
+def test_a_style_sheet_that_cannot_be_read_is_named_and_one_in_the_job_needs_no_file(tmp_path):
+    page, _ = styled_page(tmp_path)
+    (tmp_path / "ch1" / "styles.json").write_text("{not json")
+    r = mt(page, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    assert r.returncode != 0 and "could NOT be read" in r.stderr and str(tmp_path / "ch1" / "styles.json") in r.stderr, r.stderr
+    os.remove(tmp_path / "ch1" / "styles.json")
+    doc = json.load(open(page / "job.json"))
+    doc["styles"] = {"raised-voice": {"font": "ComicNeue-BoldItalic.ttf"}, "speech": {}}
+    doc["regions"].append({"id": "c", "text": "", "style": "never-written", "shape": {"box": [20, 20, 380, 140]}})   # nothing to set
+    json.dump(doc, open(page / "job.json", "w"))
+    r = mt(page, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    assert r.returncode == 0, r.stderr
+    got = json.load(open(page / "out.png.letter.json"))
+    assert got["style_sheets"] == [] and got["regions"][0]["font"] == "ComicNeue-BoldItalic.ttf"

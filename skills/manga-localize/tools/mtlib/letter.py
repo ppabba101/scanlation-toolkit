@@ -707,19 +707,26 @@ DEFAULTS = {"font": "dialogue", "max_size": 15, "min_size": 8, "fill": "#111", "
             "margin": 4, "caps": True}
 
 
-def load_sheet(job: dict, base_dir: str) -> tuple[dict, dict]:
-    """The defaults a job's regions start from and the styles they may name. The chapter's own choice of faces
-    and its acronyms, when its style sheet gives them, are written into `job`."""
+def load_sheet(job: dict, base_dir: str) -> tuple[dict, dict, dict]:
+    """The defaults a job's regions start from, the styles they may name, and where those styles came from:
+    {"read": [{"path", "sha256"}], "looked": [...], "unreadable": {path: why}}, paths relative to the job's
+    folder. The chapter's own choice of faces and its acronyms, when its style sheet gives them, are written
+    into `job`."""
+    import hashlib
     defaults = dict(DEFAULTS)
     defaults.update(job.get("defaults", {}))
     # A style sheet makes choices consistent across a chapter: a region says WHAT it is
     # ("style": "whisper") and the sheet says how that is set. Looked for in the job itself,
     # then styles.json beside the job, then one folder up (the chapter folder).
     styles = dict(job.get("styles", {}))
+    found: dict = {"in_job": sorted(styles), "read": [], "looked": [], "unreadable": {}}
     for cand in (os.path.join(base_dir, "styles.json"), os.path.join(os.path.dirname(base_dir), "styles.json")):
+        rel = os.path.relpath(cand, base_dir)
+        found["looked"].append(rel)
         if os.path.isfile(cand):
             try:
-                sheet = json.load(open(cand))
+                data = open(cand, "rb").read()
+                sheet = json.loads(data)
                 if isinstance(sheet.get("fonts"), dict):       # the chapter's own choice of face for a role
                     job["fonts"] = {**sheet["fonts"], **job.get("fonts", {})}
                 if isinstance(sheet.get("acronyms"), list):    # the series' initialisms: they keep the barred I
@@ -727,9 +734,37 @@ def load_sheet(job: dict, base_dir: str) -> tuple[dict, dict]:
                 for k, v in (sheet.get("styles") or sheet).items():
                     if isinstance(v, dict):
                         styles.setdefault(k, v)
+                found["read"].append({"path": rel, "sha256": hashlib.sha256(data).hexdigest()})
             except Exception as e:  # noqa: BLE001
+                found["unreadable"][rel] = f"{type(e).__name__}: {e}"
                 print(f"note: could not read {cand}: {e}")
-    return defaults, styles
+    return defaults, styles, found
+
+
+def require_styles(regions: list, styles: dict, found: dict, base_dir: str) -> None:
+    """Stop, before anything is set, if a region names a style that cannot be resolved.
+
+    Such a region used to be set quietly with the defaults. The same job then gave a different page depending
+    on the folder it was run from: the bold face where the chapter's styles.json sat one folder up, the regular
+    face at other sizes, with exit 0, in a copy that had left the sheet behind. A style is a statement of how a
+    line is set; when it cannot be read there is nothing correct to fall back to."""
+    missing = [(r.get("id"), r["style"]) for r in regions if r.get("style") and r["style"] not in styles]
+    if not missing:
+        return
+    names = sorted({st for _, st in missing})
+    where = [f"the job's own \"styles\" ({', '.join(found['in_job']) or 'none'})"]
+    read = {x["path"] for x in found["read"]}
+    for rel in found["looked"]:
+        full = os.path.normpath(os.path.join(base_dir, rel))
+        state = ("read" if rel in read else f"could NOT be read ({found['unreadable'][rel]})" if rel in found["unreadable"]
+                 else "no such file")
+        where.append(f"{full} ({state})")
+    die(f"{len(missing)} region(s) name a style the typesetter cannot find: {', '.join(repr(n) for n in names)} "
+        f"(regions {', '.join(str(i) for i, _ in missing[:12])}{'...' if len(missing) > 12 else ''}). Nothing was set.\n"
+        f"  looked in: " + "; ".join(where) + "\n"
+        f"  styles found: {', '.join(sorted(styles)) or 'none'}\n"
+        f"  Fix: put the chapter's styles.json beside the job or one folder above it (a page copied elsewhere needs its "
+        f"sheet copied too), or add the style to the sheet. A region is never set in a default face in place of a style it names.")
 
 
 def resolve_region(raw: dict, job: dict, defaults: dict, styles: dict, base_dir: str, page_hw: tuple, src: dict):
@@ -839,9 +874,10 @@ def cmd_letter(a) -> None:
         page_out = page.copy()
     canvas = Image.fromarray(page_out).convert("RGBA")
     letters = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    defaults, styles = load_sheet(job, base_dir)
-    unknown_styles = []
+    defaults, styles, sheets = load_sheet(job, base_dir)
     only = set(a.only.split(",")) if a.only else None
+    require_styles([x for x in job["regions"] if not (only and x["id"] not in only) and not x.get("skip")
+                    and str(x.get("text") or "").strip()], styles, sheets, base_dir)
     report, debug = [], []
     faces_used: set = set()
     acronyms = typeface.ACRONYMS | {str(x).upper() for x in job.get("acronyms", [])}
@@ -856,8 +892,6 @@ def cmd_letter(a) -> None:
             continue
         st_key = raw.get("style")
         r, st_def, fpath, like_note = resolve_region(raw, job, defaults, styles, base_dir, (H, W), src)
-        if st_key and st_key not in styles:
-            unknown_styles.append((raw["id"], st_key))
         faces_used.add(fpath)
         r["_acronyms"] = acronyms
         if r.get("caps", True) and r.get("plain_i", True) and "I" in (r["text"] + " ".join(r.get("lines") or [])).upper():
@@ -1140,8 +1174,6 @@ def cmd_letter(a) -> None:
         print(line)
     # ---- are the choices consistent? ------------------------------------------------------
     sets = [x for x in report if x.get("status") == "set"]
-    for rid, key in unknown_styles:
-        print(f"  NOTE {rid}: style {key!r} is not in the style sheet (known: {sorted(styles) or 'none'}); it was set with the defaults")
     if styles:
         bare = [x["id"] for x in sets if x.get("mode") == "fit" and not x.get("style")]
         if bare:
@@ -1179,6 +1211,8 @@ def cmd_letter(a) -> None:
     kerning = typeface.kerning_used(faces_used)
     if kerning:
         print(f"  typesetter v{typeface.TYPESETTER_VERSION}; pair kerning: " + "; ".join(f"{k} {v}" for k, v in kerning.items()))
+    if sheets["read"]:
+        print("  style sheet: " + ", ".join(x["path"] for x in sheets["read"]))
     said = {"lowercase key": "plain stroke inside words (from the face's lowercase key); the barred I kept for the pronoun, its contractions and acronyms",
             "plain": "the face's capital I is a plain stroke",
             "crossbar only": "the face has no plain-stroke I: every capital I is set barred"}
@@ -1202,6 +1236,9 @@ def cmd_letter(a) -> None:
     try:
         write_json({"image": os.path.abspath(a.image), "job": os.path.abspath(a.job), "scale": S, "only": a.only,
                     "typesetter": {"version": typeface.TYPESETTER_VERSION, "kerning": kerning, "capital_i": capital_i},
+                    # which sheet the styles came from, and its digest: a later re-letter of one region is the
+                    # same page only if it reads the same sheet
+                    "style_sheets": sheets["read"],
                     "regions": report}, a.out + ".letter.json")
     except Exception:  # noqa: BLE001
         pass
