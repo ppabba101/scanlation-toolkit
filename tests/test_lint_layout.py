@@ -200,6 +200,27 @@ def test_without_the_layer_the_cleaned_page_is_used_and_a_stale_layer_is_refused
     assert [(f["code"], f["region"]) for f in got] == [("crosses-outline", "b1")], "the report alone still places the block outside its balloon"
 
 
+def test_two_interiors_that_run_into_each_other_are_named_from_the_masks_before_any_lettering(tmp_path):
+    # one joined balloon of two lobes, masked twice: each mask takes its own lobe and half of the other
+    d = page(tmp_path, CLEAN, balloons={"b1": (60, 60, 300, 240), "b2": (190, 80, 430, 300), "b3": BALLOONS["b3"], "b4": BALLOONS["b4"]})
+    for name in ("final.png", "final.png.letter.json", "work/letters.png"):
+        os.remove(d / name)                                         # nothing has been lettered yet
+    r = mt(d, "lint", "job.json", "--no-spell", "--json", "work/lint.json")
+    out = json.load(open(d / "work" / "lint.json"))
+    (f,) = out["findings"]
+    assert r.returncode == 1 and (f["code"], f["region"], f["measure"]["other"]) == ("interiors-overlap", "b1", "b2"), r.stdout
+    assert 0.1 < f["measure"]["share"] < 0.6 and 190 <= f["box"][0] and f["box"][2] <= 300 and "Split the two masks" in r.stdout
+    assert [(x["kind"], x["region"]) for x in out["flags"]] == [("placement", "b1")]
+    # balloons that only touch, and an effect drawn across a balloon, are not this
+    job = json.load(open(d / "job.json"))
+    job["regions"][1]["font"] = "sfx"
+    (d / "job.json").write_text(json.dumps(job))
+    assert mt(d, "lint", "job.json", "--no-spell").returncode == 0
+    d2 = page(tmp_path / "touch", CLEAN, balloons={"b1": (60, 60, 300, 240), "b2": (285, 80, 525, 300), "b3": BALLOONS["b3"], "b4": BALLOONS["b4"]})
+    r = mt(d2, "lint", "job.json", "--no-spell")
+    assert r.returncode == 0 and "interiors-overlap" not in r.stdout, r.stdout
+
+
 def test_a_block_set_in_a_face_this_machine_lacks_is_named_as_not_measured(tmp_path):
     d = page(tmp_path, [{**CLEAN[0], "scale_x": 0.8}, CLEAN[1]])
     rep = json.load(open(d / "final.png.letter.json"))

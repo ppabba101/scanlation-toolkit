@@ -421,7 +421,9 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    `check` looks under. It prints, balloon by balloon, each mark's box and size and
    whether it was in the source, and exits 1 when any balloon holds one. It is a list
    to look at, not a verdict: a sweat drop or heart the artist drew in the balloon, a
-   mark you left as drawn and dark scan grain are listed too. Crop each box at 3x
+   mark you left as drawn and dark scan grain are listed too. Ink that runs off the
+   edge of the interior, which is most often the mask lying on the balloon's own
+   outline, is printed apart as "on its edge, not counted". Crop each box at 3x
    beside the source; erase what is left-over lettering (`fill --mask` in a white
    balloon) and name the rest in one line of the report.
 
@@ -439,7 +441,11 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    in no word list. Read each beside its Japanese; if it is right, leave it. Sound
    effects and drawn text are read for leaked markup only. `--dash double` or `--dash
    em` states the series' one way of writing a dash; spelling runs only where the
-   optional word list is installed (the tool says when it was skipped).
+   optional word list is installed (the tool says when it was skipped). It also reads
+   the interior masks, so run it once before the first `letter`: `interiors-overlap`
+   names two regions whose interiors share more than a tenth of the smaller one, which
+   is one joined balloon masked twice. Each block is centred in its own interior, so
+   the two would be set towards the join; split the masks where the lobes meet.
 
    With `--page` it also measures where the typesetter's blocks ended up, from
    `final.png.letter.json`, `work/letters.png` and the interiors under `masks/`:

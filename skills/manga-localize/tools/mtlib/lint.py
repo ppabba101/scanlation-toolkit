@@ -31,6 +31,7 @@ RULES = {
     "spelling": "a word that is in no word list (a question; needs the optional word list)",
 }
 LAYOUT_RULES = {
+    "interiors-overlap": "two regions whose interior masks overlap by more than a tenth of the smaller (read from the masks; needs no --page)",
     "text-overlap": "two blocks of typeset lettering lie on each other",
     "crosses-outline": "lettering reaches or passes the outline of its own balloon",
     "squeezed": "lettering set narrower than 90% of its width",
@@ -478,7 +479,7 @@ def text_findings(job: dict, inventory=None, glossary=None, dash: str | None = N
 # ---------------------------------------------------------------------------------------------------- for the reviewer
 
 # what the review tool calls each kind of problem (review.py KINDS); anything not listed is "wording"
-REVIEW_KIND = {"lone-punct-line": "placement", "name-split": "placement", "text-overlap": "placement", "crosses-outline": "placement",
+REVIEW_KIND = {"interiors-overlap": "placement", "lone-punct-line": "placement", "name-split": "placement", "text-overlap": "placement", "crosses-outline": "placement",
                "tight-leading": "placement", "squeezed": "size", "size-spread": "size", "low-contrast": "style"}
 
 
@@ -543,10 +544,11 @@ def cmd_lint(a) -> None:
     findings = text_findings(job, inventory, glossary, a.dash, known, suggest)
     regs = rows(job, inventory)
     n_lines = len(regs)
+    from . import lintlayout                                    # the masks alone say this, before any lettering
+    findings += lintlayout.shared_interiors(job, base, {r["id"] for r in regs if r["typeset"] and r["prose"]}, a.masks)
     measured = ""
     if a.page:
         # the finished lettering: where the set blocks ended up, from the typesetter's report and the page
-        from . import lintlayout
         from .common import load_rgb
         lt_path = a.letter or a.page + ".letter.json"
         report = _load(lt_path)
