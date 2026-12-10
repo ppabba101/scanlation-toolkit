@@ -34,8 +34,13 @@ anything already in Latin letters), and how names are romanised: SKILL.md sectio
 
 What dialogue pages most often fail review for, so check each before reporting:
 - text set small: fix every line `letter` marks TOO SMALL, and any balloon whose English
-  is visibly smaller than the Japanese was; reword shorter, or hyphenate a long word
-  (never a person's name or a one-word shout: set those smaller on one line)
+  is visibly smaller than the Japanese was; reword shorter, or hyphenate a long word.
+  A person's name or a one-word shout goes on ONE line where it fits there at a readable
+  size, unsqueezed. Where one line would be undersized (the typesetter prints
+  UNDERSIZED), break it ONCE at a syllable boundary with a hyphen: a four-syllable name
+  in a tall narrow balloon is set as two lines, `"lines": ["TAKA-", "HASHI"]`. It is
+  never squeezed (`"scale_x": 1` holds it at full width) and never delivered
+  undersized.
 - text off-centre in its balloon
 - bold or handwritten source text set in the plain face, or speech set in a serif face:
   choose by `FONTS.md`, and give every region a `"style"` from the `styles.json` beside
