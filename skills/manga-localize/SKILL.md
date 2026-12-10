@@ -433,6 +433,15 @@ in `fonts/`, one folder per family with its licence file.
 
 Any file name works as a `"font"` too, and a job can remap roles with `"fonts": {"shout": "LuckiestGuy-Regular.ttf"}`.
 
+**What the typesetter does with the face.** These are done for you; do not work round them.
+- *Kerning.* `letter` reads each face's own pair kerning from the font file (so LT, AV and
+  TO close up as the face's designer set them) and uses the same numbers to measure a line
+  and to draw it. The result does not depend on the machine. Its last lines name the
+  typesetter version and each face's kerning source, and `final.png.letter.json` records
+  them under `"typesetter"`. A page lettered by an older version re-sets with slightly
+  different sizes and breaks: after an upgrade, re-run `letter` on every page of a chapter,
+  not on some.
+
 Styling a region:
 - `"fill"`: any colour (`"#111"`, `"white"`, `[r,g,b]`) or `"auto"` (dark on a light ground, light on a dark one).
 - `"stroke": {"width": 2, "color": ...}`: an outline in any colour, or `"auto"`: the
@@ -581,8 +590,10 @@ From the repository root, `pytest` runs every check that needs no model: the too
 (`tools/selftest_surface.py`, `tools/selftest_readback.py`, `tools/pack.py selftest`) and the restore
 backends against a stand-in worker. Run it before and after any change to `tools/`.
 
-The typesetter has no fixture-based regression check in this repository yet. After changing
-`mtlib/letter.py`, compare by hand: `letter --dry-run` with the tools before and after the change on a
+The typesetter's layout (kerning, widths, what Pillow is asked to draw) is checked by
+`tests/test_typeset.py`; it has no fixture set of whole pages yet. A change to `mtlib/letter.py` or
+`mtlib/typeface.py` that can move a size or a break in an unchanged job raises `TYPESETTER_VERSION` in
+`typeface.py` and adds a line to the list above it. After such a change, also compare by hand: `letter --dry-run` with the tools before and after the change on a
 few finished pages of your own (their `job.json` and masks), and the sizes and line breaks must be
 identical unless the change was meant to move them. Lettering on a surface is the exception:
 `tools/selftest_surface.py` letters made-up boards through `mt letter` and measures that the lettering

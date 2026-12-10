@@ -145,3 +145,8 @@ the job or in `styles.json`. To change it everywhere: edit the role's list in
 is picked up by the `dialogue`, `shout`, `heavy` and `thought` roles ahead of the bundled
 faces when its file names match the patterns in that list; its licence is yours to keep to,
 and it must not be committed.
+
+A face is set with its own pair kerning, read from the font file (its GPOS `kern` feature, or
+the older `kern` table). `letter` prints which it found for each face, or `none` for a face
+that carries no kerning: such a face is set letter by letter at its plain advances, which is
+what its designer shipped. Ligatures and contextual alternates are not applied.

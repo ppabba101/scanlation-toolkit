@@ -18,7 +18,9 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from . import typeface
 from .common import die, erode, load_mask, load_rgb, parse_color, save_rgb, write_json
+from .typeface import font_at  # noqa: F401  (surface.py and the tests reach it as letter.font_at)
 
 SKILL_FONTS = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "..", "fonts"))
 FONT_DIRS = [SKILL_FONTS, os.path.expanduser("~/Library/Fonts"), "/Library/Fonts",
@@ -139,7 +141,6 @@ def find_font(name: str, job_fonts: dict, base_dir: str) -> str:
     return ""
 
 
-_FONT_CACHE: dict = {}
 _CMAP_CACHE: dict = {}
 # what to draw instead when a font has no glyph for a character
 _SUBST = {"—": "--", "―": "--", "–": "-", "…": "...", "〜": "~", "～": "~", "！": "!", "？": "?", "♪": "~", "’": "'", "‘": "'", "“": '"', "”": '"'}
@@ -163,13 +164,6 @@ def font_safe(text: str, path: str) -> str:
     if not cmap:
         return text
     return "".join(ch if (ord(ch) in cmap or ch in " \n") else _SUBST.get(ch, ch) for ch in text)
-
-
-def font_at(path: str, size: float) -> ImageFont.FreeTypeFont:
-    key = (path, round(size, 2))
-    if key not in _FONT_CACHE:
-        _FONT_CACHE[key] = ImageFont.truetype(path, size)
-    return _FONT_CACHE[key]
 
 
 def shape_mask(shape: dict, page_shape, base_dir: str) -> np.ndarray:
@@ -264,6 +258,14 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
     if forced and r.get("caps", True):
         forced = [ln.upper() for ln in forced]
     words = text.split()
+    # Widths come from the font file (advances and pair kerning), at size 1: each wrap and each word is measured
+    # once here and multiplied by the size below. Asking Pillow for every line at every size was nine tenths of
+    # the run, and its answer depended on the machine's text layout library.
+    face = typeface.face(font_path)
+    wraps = [forced] if forced else list(_breaks(words))
+    wrap_units = [[face.units(ln) for ln in lines] for lines in wraps]
+    word_units = [face.units(w_) for w_ in words]
+    gap_units = [0.0] + [face.join(words[i - 1], words[i]) for i in range(1, len(words))]   # the space before word i, kerned
     stroke = (r.get("stroke") or {}).get("width", 0) * S
     size = r["max_size"] * S
     step = max(0.5, 0.5 * S)
@@ -287,8 +289,8 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
         # passed at the same size. In a tall narrow balloon that is the break a letterer uses, and
         # the tool set such lines at 7 px where breaks set by hand reached 11.7.
         best = over = None
-        for lines in ([forced] if forced else _breaks(words)):
-            widths = [font.getlength(ln) * sx + 2 * stroke for ln in lines]
+        for lines, units in zip(wraps, wrap_units):
+            widths = [u * size * sx + 2 * stroke for u in units]
             block_h = cap_h + (len(lines) - 1) * line_h
             for cx in cxs:
                 hw = hw_cache[cx]
@@ -326,8 +328,7 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
         # has at that line's height: short at the top and bottom, long in the middle, as a
         # letterer breaks it.
         if not forced and len(words) >= 5:
-            wl = {w_: font.getlength(w_) * sx for w_ in set(words)}
-            space = font.getlength(" ") * sx
+            k_ = size * sx
             for cx in cxs:
                 hw = hw_cache[cx]
                 for off in offsets:
@@ -345,7 +346,7 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
                                 avail = 2 * int(hw[y_a: y_b + 1].min()) - 2 * stroke
                                 cur, wsum = [], 0.0
                                 while wi < len(words):
-                                    add = wl[words[wi]] + (space if cur else 0.0)
+                                    add = (word_units[wi] + (gap_units[wi] if cur else 0.0)) * k_
                                     if wsum + add > avail * fill:
                                         break
                                     if cur and len(words) - wi <= (L - i - 1):   # keep a word for every line left
@@ -507,16 +508,14 @@ def resolve_colours(r: dict, page_rgb: np.ndarray, where: np.ndarray) -> dict:
 
 
 def _draw_lines(lines, font, fill, stroke, line_h, tracking=0.0, jitter=None):
-    """Render lines centred on a transparent layer; returns (layer, ink bbox)."""
+    """Render lines centred on a transparent layer. Every letter is placed by typeface.py (the face's advances
+    and pair kerning), so the layer is as wide as the fit measured it."""
     sw = int(round((stroke or {}).get("width", 0)))
     sf = parse_color((stroke or {}).get("color", "#fff")) if stroke else None
     asc, desc = font.getmetrics()
-    widths = []
-    for ln in lines:
-        if tracking or jitter:
-            widths.append(sum(font.getlength(c) for c in ln) + tracking * max(0, len(ln) - 1))
-        else:
-            widths.append(font.getlength(ln))
+    face = typeface.face(font.path)
+    pens = [face.pen(ln, font.size, tracking) for ln in lines]
+    widths = [w for _, w in pens]
     pad = int(sw * 2 + font.size * 0.6 + 8)
     W = int(max(widths) + 2 * pad)
     Hh = int(asc + desc + line_h * (len(lines) - 1) + 2 * pad)
@@ -525,30 +524,27 @@ def _draw_lines(lines, font, fill, stroke, line_h, tracking=0.0, jitter=None):
     rng = random.Random((jitter or {}).get("seed", 1))
     for i, ln in enumerate(lines):
         base = pad + asc + i * line_h
-        if tracking or jitter:
-            x = (W - widths[i]) / 2
-            for c in ln:
-                cw = font.getlength(c)
-                if jitter and c.strip():
-                    rot = rng.uniform(-1, 1) * jitter.get("rotate", 0)
-                    dy = rng.uniform(-1, 1) * jitter.get("dy", 0) * font.size
-                    sc = 1 + rng.uniform(-1, 1) * jitter.get("scale", 0)
-                    f2 = font_at(font.path, font.size * sc)
-                    g = Image.new("RGBA", (int(cw * 2 + pad * 2), int(font.size * 2.4 + pad * 2)), (0, 0, 0, 0))
-                    gd = ImageDraw.Draw(g)
-                    gd.text((g.size[0] / 2, g.size[1] / 2), c, font=f2, fill=fill + (255,), anchor="mm",
-                            stroke_width=sw, stroke_fill=(sf + (255,)) if sf else None)
-                    g = g.rotate(rot, resample=Image.BICUBIC)
-                    cap = font.getbbox("H", anchor="ls")
-                    mid_y = base + (cap[1] + cap[3]) / 2 + dy
-                    layer.alpha_composite(g, (int(round(x + cw / 2 - g.size[0] / 2)), int(round(mid_y - g.size[1] / 2))))
-                else:
-                    d.text((x, base), c, font=font, fill=fill + (255,), anchor="ls", stroke_width=sw,
-                           stroke_fill=(sf + (255,)) if sf else None)
-                x += cw + tracking
-        else:
-            d.text((W / 2, base), ln, font=font, fill=fill + (255,), anchor="ms", stroke_width=sw,
-                   stroke_fill=(sf + (255,)) if sf else None)
+        x0 = (W - widths[i]) / 2
+        if not jitter:
+            typeface.draw_run(d, x0, base, ln, font, fill, sw, sf, tracking)
+            continue
+        for c, cx in zip(ln, pens[i][0]):
+            if not c.strip():
+                continue
+            cw = face.advance(c) * font.size
+            x = x0 + cx
+            rot = rng.uniform(-1, 1) * jitter.get("rotate", 0)
+            dy = rng.uniform(-1, 1) * jitter.get("dy", 0) * font.size
+            sc = 1 + rng.uniform(-1, 1) * jitter.get("scale", 0)
+            f2 = font_at(font.path, font.size * sc)
+            g = Image.new("RGBA", (int(cw * 2 + pad * 2), int(font.size * 2.4 + pad * 2)), (0, 0, 0, 0))
+            gd = ImageDraw.Draw(g)
+            gd.text((g.size[0] / 2, g.size[1] / 2), c, font=f2, fill=fill + (255,), anchor="mm",
+                    stroke_width=sw, stroke_fill=(sf + (255,)) if sf else None)
+            g = g.rotate(rot, resample=Image.BICUBIC)
+            cap = font.getbbox("H", anchor="ls")
+            mid_y = base + (cap[1] + cap[3]) / 2 + dy
+            layer.alpha_composite(g, (int(round(x + cw / 2 - g.size[0] / 2)), int(round(mid_y - g.size[1] / 2))))
     return layer
 
 
@@ -619,6 +615,7 @@ def cmd_letter(a) -> None:
     unknown_styles = []
     only = set(a.only.split(",")) if a.only else None
     report, debug = [], []
+    faces_used: set = set()
     src_gray = None
     for raw in job["regions"]:
         if only and raw["id"] not in only:
@@ -658,6 +655,7 @@ def cmd_letter(a) -> None:
                 r["_src_aspect"] = max(0.05, (b[2] - b[0]) / max(1, b[3] - b[1]))
                 like_note = f"source characters {st['glyph']}px, weight {st['weight_class']}"
         fpath = find_font(r["font"], job.get("fonts", {}), base_dir)
+        faces_used.add(fpath)
         # characters the face cannot draw are replaced for the face that will actually set them (`like` may
         # have just chosen it)
         r["text"] = font_safe(r["text"], fpath)
@@ -1068,6 +1066,11 @@ def cmd_letter(a) -> None:
             print(f"  NOTE {x['id']}: set at {x['size']}px where the source characters are {x['src_glyph']}px, in a regular face. "
                   f"A line that large loses its presence at this size: use the bold of the same family (\"shout\") or reword it shorter.")
     n_over = sum(r["status"] == "overflow" for r in report)
+    # Which layout set this page: a report from before the typesetter read kerning itself has no such entry, and
+    # its sizes and breaks are not expected to match a re-run.
+    kerning = typeface.kerning_used(faces_used)
+    if kerning:
+        print(f"  typesetter v{typeface.TYPESETTER_VERSION}; pair kerning: " + "; ".join(f"{k} {v}" for k, v in kerning.items()))
     if a.dry_run:
         print(f"dry run: {len(report) - n_over} fit, {n_over} overflow; nothing written")
         return
@@ -1083,6 +1086,7 @@ def cmd_letter(a) -> None:
     # re-runs the typesetter on the same underlay with no model call, and needs to know which file that was.
     try:
         write_json({"image": os.path.abspath(a.image), "job": os.path.abspath(a.job), "scale": S, "only": a.only,
+                    "typesetter": {"version": typeface.TYPESETTER_VERSION, "kerning": kerning},
                     "regions": report}, a.out + ".letter.json")
     except Exception:  # noqa: BLE001
         pass
