@@ -242,6 +242,17 @@ def test_every_preview_fits_the_budget_and_nothing_that_is_not_a_view_is_resized
     assert "over the view budget" in r.stdout and "mt crop views/heat.png" in r.stdout, r.stdout
 
 
+def test_sfxdescribe_takes_out_for_its_picture_as_well_as_view(tmp_path):
+    """Its one file is a picture, and every other command that writes one names it --out: agents typed --out."""
+    big_page(tmp_path)
+    assert mt(tmp_path, "ink", "page.png", "--box", "440,600,780,800", "--out", "masks/ink.png").returncode == 0
+    r = mt(tmp_path, "sfxdescribe", "page.png", "--glyph", "masks/ink.png", "--out", "views/look.png")
+    assert r.returncode == 0 and "LOOK at views/look.png" in r.stdout and (tmp_path / "views" / "look.png").exists(), r.stdout + r.stderr
+    assert not (tmp_path / "views" / "sfx-ink-zoom.png").exists(), "the picture went where it was asked to, not to the default name as well"
+    r = mt(tmp_path, "sfxdescribe", "page.png", "--glyph", "masks/ink.png", "--view", "views/look2.png")
+    assert r.returncode == 0 and (tmp_path / "views" / "look2.png").exists()
+
+
 def test_the_balloon_preview_of_a_full_size_page_fits_the_default_budget_with_its_ids_full_size(tmp_path):
     big_page(tmp_path)
     r = mt(tmp_path, "balloons", "page.png", "--regions", "regions.json", "--out", "work/clean.png", "--job", "job.json",

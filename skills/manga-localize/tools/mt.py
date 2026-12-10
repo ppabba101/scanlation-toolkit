@@ -311,7 +311,8 @@ def main() -> None:
     s.add_argument("source"); s.add_argument("--glyph", required=True, help="stroke mask of the source effect")
     s.add_argument("--box", help="the crop that will be sent to the model, so sizes are given in the picture it receives")
     s.add_argument("--target-px", type=int, default=1_000_000)
-    s.add_argument("--view", help="where to save the zoomed look at the effect (default views/sfx-<mask>-zoom.png)")
+    s.add_argument("--view", "--out", dest="view", help="where to save the zoomed look at the effect, the one file this command writes "
+                                                         "(default views/sfx-<mask>-zoom.png)")
     s.set_defaults(fn=verify.cmd_sfxdescribe)
 
     s = sub.add_parser("style", help="how the source lettering under a mask was set: size, weight, serif or not")
