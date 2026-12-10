@@ -63,7 +63,7 @@ original problem back without any message, which is why the default errs low.
 
 ## Which pictures are fitted, and which are not
 
-Fitted: `grid`, `crop`, `sheet`, the sheets of `tiles`, the `--preview` of `ink`, `flood`, `shape`, `hollowmask`, `balloons` and `quad`,
+Fitted: `grid`, `crop`, `sheet`, the sheets of `tiles`, the view of `probe`, the `--preview` of `ink`, `flood`, `shape`, `hollowmask`, `balloons` and `quad`,
 the numbered letters preview that `edit` writes beside its letters mask, and the zoomed view `sfxdescribe`
 saves.
 
@@ -89,6 +89,26 @@ reads up the page, -90 (or 270) for one that reads down it. It is the same numbe
 The box is still given and printed in page pixels. A turned view cannot carry page rulers, so it shows the box as
 a blue outline with each corner labelled in page pixels; anything off the page is grey. Read the lettering in the
 turned view and take coordinates from the same crop without `--rotate`.
+
+## Checking a point before it is used: `mt probe`
+
+`flood` and `hollowmask` grow a mask from seed points, and `edit --keep-at` and `--drop-at` pick lettering by a
+point. A point read off a picture can be a few pixels out, and a seed that lands on a balloon's outline selects
+the outline instead of the paper inside it. Until now that showed only after the command had run.
+
+```bash
+mt probe source.png --at "412,655;470,662" --mask masks/b3.int.png --out views/seeds.png
+```
+
+prints, for each point: the grey level there (0 black, 255 white), whether that counts as ink or paper (`--dark`,
+default 128, is the dividing line), the lightest and darkest value in the 5 by 5 pixels round it, how far the
+nearest dark stroke is (or, for a point on ink, the nearest paper), and for each `--mask` whether the point is
+inside it and how far away it is if not. A point on ink, or within 3 pixels of a stroke, is marked with what to do
+about it. With `--out` it also writes a small crop with rulers, the masks tinted and each point drawn as a
+numbered cross-hair. `--json FILE` saves the numbers.
+
+These are numbers, so they are exact where a picture is approximate: use them for questions that have a numeric
+answer, and keep looking for questions of judgement.
 
 ## Every region at once: `mt tiles`
 
@@ -132,7 +152,7 @@ content: keep them as private as the pages.
 
 ## What was tried
 
-The fitting, the printed lines, the size of the ruler numbers and the tile sheets are covered by tests on drawn
-pages (`tests/test_views.py`). They were tried only on drawn test pages. Whether a given model reads the rulers
+The fitting, the printed lines, the size of the ruler numbers, the turned crop, the point probe and the tile sheets
+are covered by tests on drawn pages (`tests/test_views.py`). They were tried only on drawn test pages. Whether a given model reads the rulers
 better at this budget than at another has not been measured, and neither has how many faults an agent finds from
 tile sheets compared with one crop per region.

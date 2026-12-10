@@ -5,7 +5,7 @@ All coordinates are source-page pixels. Boxes are x0,y0,x1,y1. Point lists are
 "x,y;x,y;...". Masks are page-size PNGs, white = selected.
 
   look      grid, crop, sheet, tiles (every region, source beside result)
-  select    ink, flood, hollowmask, shape, union
+  select    ink, flood, hollowmask, shape, union, probe (what is at a point, before it is used as a seed)
   clean     balloons, fill, whiten, deyellow, restore (LaMa), inpaint, paint, edit (image model)
   letter    letter, style, sfxdescribe, quad (lettering on a surface in perspective)
   check     diff, check, stylecheck, sfxstyle, secondread and readback (a vision model)
@@ -24,7 +24,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from mtlib import balloons, budget, doctor, erase, lama, letter, masks, model, read, style, surface, tiles, verify, view  # noqa: E402
+from mtlib import balloons, budget, doctor, erase, lama, letter, masks, model, probe, read, style, surface, tiles, verify, view  # noqa: E402
 
 
 def main() -> None:
@@ -71,6 +71,17 @@ def main() -> None:
     s.add_argument("--out", required=True, help="the first sheet; further sheets are written beside it as NAME-2.png, NAME-3.png")
     s.add_argument("--json", help="also save the index: tile number, id, box, area shown, scale, sheet, and where the two crops sit on the sheet")
     s.set_defaults(fn=tiles.cmd_tiles)
+
+    s = sub.add_parser("probe", help="what is at a page point (grey level, ink or paper, nearest stroke, inside which masks), and the point drawn on a view",
+                       description=probe.__doc__ + "\nExample:\n  mt probe source.png --at \"412,655;470,662\" --mask masks/b3.int.png --out views/seeds.png",
+                       formatter_class=argparse.RawDescriptionHelpFormatter)
+    s.add_argument("image"); s.add_argument("--at", required=True, help='page point(s): "x,y" or "x,y;x,y;..."')
+    s.add_argument("--mask", action="append", help="say whether each point is inside this mask, and how far from it if not (repeatable)")
+    s.add_argument("--dark", type=int, default=128, help="a pixel darker than this (0-255) counts as ink")
+    s.add_argument("--radius", type=int, default=60, help="how far round the point(s) the view reaches, in page px")
+    s.add_argument("--out", help="write a ruler crop with each point drawn as a numbered cross-hair (masks tinted)")
+    s.add_argument("--json", help="also save the numbers")
+    s.set_defaults(fn=probe.cmd_probe)
 
     s = sub.add_parser("ink", help="numbered ink components inside a box -> mask")
     s.add_argument("image"); s.add_argument("--box", required=True)
@@ -287,7 +298,7 @@ def main() -> None:
     s.set_defaults(fn=verify.cmd_check)
 
     # Every command that writes a picture for looking at fits it to one budget (mtlib/budget.py) and says what it wrote.
-    for name in ("grid", "crop", "sheet", "ink", "flood", "hollowmask", "shape", "balloons", "edit", "quad", "sfxdescribe", "diff", "tiles"):
+    for name in ("grid", "crop", "sheet", "ink", "flood", "hollowmask", "shape", "balloons", "edit", "quad", "sfxdescribe", "diff", "tiles", "probe"):
         sub.choices[name].add_argument(
             "--view-max", metavar="BUDGET",
             help=f"largest view this command may write: {budget.FORMS}. Default: {budget.ENV} in the environment, else "

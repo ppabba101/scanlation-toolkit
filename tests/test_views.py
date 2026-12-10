@@ -448,3 +448,55 @@ def test_crop_rotate_is_fitted_to_the_budget_like_any_view(tmp_path):
     assert r.returncode == 0 and "REDUCED from 2x" in r.stdout and within_default(tmp_path / "t.png"), r.stdout + r.stderr
     assert "--tick and --lines are ignored" in r.stdout
     assert "--rotate" in mt(tmp_path, "crop", "-h").stdout and "Example" in mt(tmp_path, "crop", "-h").stdout
+
+
+# ------------------------------------------------------------------------------------------------ probe
+
+def ring_page(d):
+    """A balloon outline 6 px thick, centred at 300,300 with radius 150, and the mask of its interior."""
+    img = np.full((600, 600, 3), 255, np.uint8)
+    cv2.circle(img, (300, 300), 150, (0, 0, 0), 6)
+    inside = np.zeros((600, 600), np.uint8)
+    cv2.circle(inside, (300, 300), 145, 255, -1)
+    Image.fromarray(img).save(d / "page.png")
+    Image.fromarray(inside).save(d / "int.png")
+
+
+def test_probe_says_what_is_at_each_point_and_which_seed_is_safe(tmp_path):
+    ring_page(tmp_path)
+    r = mt(tmp_path, "probe", "page.png", "--at", "300,300;300,150;300,155;300,20", "--mask", "int.png", "--json", "p.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    centre, on_line, near_line, outside = json.load(open(tmp_path / "p.json"))["points"]
+    assert centre["grey"] == 255 and not centre["ink"] and abs(centre["nearest_ink_px"] - 147) <= 2
+    assert centre["masks"]["int.png"] == {"inside": True, "distance_px": None}
+    assert on_line["ink"] and on_line["grey"] < 40 and on_line["nearest_paper_px"] <= 4
+    assert not near_line["ink"] and near_line["nearest_ink_px"] < 3
+    assert not outside["ink"] and outside["masks"]["int.png"]["inside"] is False and abs(outside["masks"]["int.png"]["distance_px"] - 135) <= 2
+    lines = {int(l.split()[0]): l for l in r.stdout.splitlines() if l[:4].strip().isdigit()}
+    assert "ON INK" in lines[2] and "move the point" in lines[3], r.stdout
+    assert "<--" not in lines[1] and "<--" not in lines[4], "a point well inside the paper is not warned about"
+    assert "int.png: INSIDE" in r.stdout and "int.png: outside, 135 px from it" in r.stdout
+
+
+def test_probe_draws_the_point_where_the_rulers_say_it_is(tmp_path):
+    ring_page(tmp_path)
+    r = mt(tmp_path, "probe", "page.png", "--at", "320,280", "--mask", "int.png", "--out", "views/p.png")
+    assert r.returncode == 0 and within_default(tmp_path / "views/p.png"), r.stdout + r.stderr
+    s = float(r.stdout.split(" px at ")[1].split("x")[0])
+    x0, y0 = (int(v) for v in r.stdout.split("on box ")[1].split(",")[:2])
+    im = np.asarray(Image.open(tmp_path / "views/p.png").convert("RGB")).astype(int)
+    mark = (im[..., 0] > 190) & (im[..., 1] < 60) & (im[..., 2] > 130)
+    ys, xs = np.nonzero(mark)
+    assert len(xs) > 40
+    assert abs(xs.mean() - (40 + (320 - x0 + 0.5) * s)) < 1.5 and abs(ys.mean() - (18 + (280 - y0 + 0.5) * s)) < 1.5
+    centre = im[int(18 + (280 - y0 + 0.5) * s), int(40 + (320 - x0 + 0.5) * s)]
+    assert not mark[int(18 + (280 - y0 + 0.5) * s), int(40 + (320 - x0 + 0.5) * s)], f"the pixel itself stays visible: {centre}"
+
+
+def test_probe_refuses_a_point_off_the_page_and_shows_an_example(tmp_path):
+    ring_page(tmp_path)
+    r = mt(tmp_path, "probe", "page.png", "--at", "900,10")
+    assert r.returncode == 2 and "outside the 600x600 page" in r.stderr
+    r = mt(tmp_path, "probe", "page.png", "--at", "12;x")
+    assert r.returncode == 2 and "Traceback" not in r.stderr
+    assert "Example" in mt(tmp_path, "probe", "-h").stdout

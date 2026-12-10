@@ -77,6 +77,7 @@ by expanding a variable.
 | | `hollowmask --seed` | a hollow effect (white bodies in a dark outline), one seed point per body |
 | | `flood --seed`, `shape --like PAGE --poly/--rect/--ellipse/--brush` | a balloon interior or black burst; a mask drawn by hand, with `--add/--sub/--intersect/--erode/--dilate` |
 | | `union` | several masks into one |
+| | `probe --at "x,y"` | what is at a page point, before it is used as a seed or a pick: grey level, ink or paper, distance to the nearest stroke, inside which masks; `--out` draws the point on a view |
 | clean | `balloons --regions` | every balloon in one go: finds lettering and interior, paints out, writes masks and `job.json` (BUBBLES.md) |
 | | `restore --mask` | LaMa: erase under the mask, continue the art |
 | | `fill --mask` | flat tone (white balloon paper, a black burst) |
@@ -177,7 +178,11 @@ game's title on a screen) are translated.
    body, closes small outline gaps (`--gap`), reports a leak per body and adds the
    outline. A body that touches the page or box edge is reported as leaked: draw it
    with `shape --poly`. Thick outline ends stick out past the mask: dilate until the
-   tinted preview covers every stroke.
+   tinted preview covers every stroke. A seed or a pick point read off a view can be a
+   few pixels out, and a seed that lands on the outline selects the outline: before a
+   `hollowmask`, a `flood` or an `edit --keep-at`, `probe SRC --at "x,y;x,y" --out
+   views/seeds.png` says for each point whether it is on ink or paper and how far the
+   nearest stroke is, and shows the points on a crop.
 2. **Plate: ONE restore.** Build the masks for every effect and every piece of loose
    text on the page first, `union` them, look at the union tinted over `source.png`
    (`crop --mask`), and only then `restore <page so far> --mask all.png --out
