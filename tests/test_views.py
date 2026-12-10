@@ -242,6 +242,19 @@ def test_every_preview_fits_the_budget_and_nothing_that_is_not_a_view_is_resized
     assert "over the view budget" in r.stdout and "mt crop views/heat.png" in r.stdout, r.stdout
 
 
+def test_balloons_names_the_folder_its_masks_went_to(tmp_path):
+    """The masks are written beside the job file. With the job in another folder the summary still said masks/."""
+    big_page(tmp_path)
+    r = mt(tmp_path, "balloons", "page.png", "--regions", "regions.json", "--out", "work/clean.png", "--job", "work/x.json",
+           "--preview", "views/balloons.png", env={budget.ENV: "500"})
+    assert r.returncode == 0 and (tmp_path / "work" / "masks" / "b1.int.png").exists() and not (tmp_path / "masks").exists(), r.stdout + r.stderr
+    assert "work/masks/<id>.text.png and work/masks/<id>.int.png written" in r.stdout
+    assert "--mask work/masks/<id>.text.png --mask work/masks/<id>.int.png" in r.stdout, "the hint for a closer look names files that exist"
+    assert json.load(open(tmp_path / "work" / "x.json"))["regions"][0]["shape"] == {"mask": "masks/b1.int.png"}, "the job names them relative to itself"
+    r = mt(tmp_path, "balloons", "page.png", "--regions", "regions.json", "--out", "work/clean.png", "--job", "job.json")
+    assert r.returncode == 0 and " masks/<id>.text.png and masks/<id>.int.png written" in r.stdout and (tmp_path / "masks" / "b1.int.png").exists()
+
+
 def test_sfxdescribe_takes_out_for_its_picture_as_well_as_view(tmp_path):
     """Its one file is a picture, and every other command that writes one names it --out: agents typed --out."""
     big_page(tmp_path)
