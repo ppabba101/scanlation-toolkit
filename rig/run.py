@@ -6,6 +6,8 @@ and stops by itself. No model watches it.
   run.py run [RUN_DIR] [--lane NAME] work through the queue; safe to stop and start again (state is in queue.json).
                                      --lane: with that [lanes.NAME] agent, stopping by its allowance (see schedule.py)
   run.py status [RUN_DIR]            what is done, running, failed; pace; pages flagged for a look
+  run.py cost [RUN_DIR]              tokens each group's agent used, by group, chapter and lane; money only if the
+                                     run folder has your own prices.toml (docs/operations.md)
   run.py requeue [RUN_DIR] ID...     put groups back in the queue (a failed group, or one to be done again)
   touch RUN_DIR/PAUSE                no new group is started; the running ones finish; remove the file to carry on
 
@@ -38,6 +40,8 @@ import tomllib
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 IMAGES = (".png", ".jpg", ".jpeg", ".webp")
+sys.path.insert(0, HERE)
+import ledger  # noqa: E402  (rig/ledger.py: what the agents' own output says they used)
 GLOSSARY_KEYS = ("characters", "terms", "signs", "effects")
 DEFAULTS = {
     "pages": {"dir": "", "only": [], "rights_confirmed": False},
@@ -52,6 +56,8 @@ DEFAULTS = {
     "notify": {"command": ""},
     "schedule": {"stop_at": 95.0, "margin": 1.25, "min_hours_left": 0.75, "end_before_reset_minutes": 45},
 }
+# Run operations (docs/operations.md). Kept apart from the table above so each setting is added in one place.
+DEFAULTS["run"].update(max_usd=0.0)
 LANE = {"agent": "", "name": "", "usage": "", "rate": 5.0, "workers": 0, "max_window_hours": 16.0, "stop_at": 0.0}
 MODES = {
     "full": ("FULL MODE: every balloon, caption, loose line, aside and story-carrying sign is translated and lettered, AND "
@@ -78,6 +84,9 @@ min_free_gb = 6            # no new group is started with less free disk than th
 keep_for_review = true     # keep each page's cleaned plate and raw image replies so a reviewer's fix is free
 max_paid_calls = 0         # stop starting groups once this run's agents have made this many image-model and
                            # reader calls (they cost money); 0 = no cap. Agent tokens are not counted here.
+max_usd = 0                # stop starting groups once this run's agents have used this much money in tokens, by
+                           # the prices YOU put in prices.toml in this folder; 0 = no cap, and with no price file
+                           # it is not enforced. `run.py cost` shows the tokens either way. See docs/operations.md
 
 [agent]
 # Started in the group folder, where brief.txt is the whole task. Any agent CLI that takes a prompt and can run
@@ -201,6 +210,7 @@ class Run:
         self._stop = {"at": 0.0, "why": None}
         self._lock = None
         self._pack_failed = set()
+        self._said = {}                                             # things said once a run, not every pass
 
     # ---- small things
     def path(self, p):
@@ -490,6 +500,7 @@ class Run:
                 g["paid_calls"] = sum(1 for line in f if line.strip())
         except OSError:
             g["paid_calls"] = 0
+        g["usage"] = ledger.read_group(gd)                          # tokens, from whatever the agent's tool wrote; "unknown" if nothing
         g.update(status="failed" if missing else "done", missing=missing, new_glossary=new, flags=flagged)
         if entries:
             mp = os.path.join(self.root, "review", "pages.json")
@@ -775,6 +786,8 @@ class Run:
                     why = "queue empty"
                 elif cap and self.paid_calls(q, t0) >= cap:
                     why = f"[run] max_paid_calls reached ({self.paid_calls(q, t0)} image-model and reader calls this run)"
+                elif (over := self.over_budget(q, t0)):
+                    why = over
                 else:
                     why = self.stop_command()
                 hold = None
@@ -810,6 +823,7 @@ class Run:
                  f"pages lettered: {pages} in {len(mine)} groups; failed groups: {sum(g['status'] == 'failed' for g in mine)}; "
                  f"paid image and reader calls: {sum(g.get('paid_calls', 0) for g in mine)}",
                  f"left in the queue: {sum(len(g['pages']) for g in q if g['status'] == 'todo')} pages in {sum(g['status'] == 'todo' for g in q)} groups"]
+        lines += self.token_lines(mine)
         with open(os.path.join(self.root, "last-run.txt"), "w") as f:
             f.write("\n".join(lines) + "\n")
         with open(os.path.join(self.root, "runs.log"), "a") as f:
@@ -837,6 +851,66 @@ class Run:
         if os.path.exists(log):
             with open(log) as f:
                 print("last log lines:\n" + "".join("  " + line for line in f.readlines()[-5:]), end="")
+
+    # ---- run operations: what the agents used (docs/operations.md)
+    def tokens_of(self, g):
+        """A group's token usage: read now while it runs (or for a group filed before the ledger existed), else as filed."""
+        if g["status"] != "running" and isinstance(g.get("usage"), dict):
+            return g["usage"]
+        return ledger.read_group(self.gdir(g))
+
+    def over_budget(self, q, t0):
+        """Why no group may start: [run] max_usd is set and this run's agents have reached it by the operator's prices."""
+        cap = float(self.cfg["run"]["max_usd"])
+        if not cap:
+            return None
+        try:
+            prices = ledger.load_prices(self.root)
+        except ValueError as e:
+            return f"[run] max_usd cannot be checked: {e}"
+        if not prices:
+            if not self._said.get("no prices"):
+                self._said["no prices"] = True
+                self.say("[run] max_usd is set but the run folder has no prices.toml: it is not enforced")
+            return None
+        mine = [g for g in q if g["status"] == "running" or (g["status"] in ("done", "failed") and g.get("ended", 0) >= t0)]
+        spent = sum(ledger.money(self.tokens_of(g), prices, g.get("agent") or "")[0] or 0.0 for g in mine)
+        return f"[run] max_usd reached (${spent:,.2f} of agent tokens this run, by prices.toml)" if spent >= cap else None
+
+    def token_lines(self, groups):
+        """A line for the end-of-run summary: tokens, and money when the operator gave prices."""
+        t = ledger.total(self.tokens_of(g) for g in groups)
+        if t is None:
+            return []
+        line = f"agent tokens: input {t['input']:,}, cached input {t['cache_read']:,}, cache write {t['cache_write']:,}, output {t['output']:,}"
+        try:
+            prices = ledger.load_prices(self.root)
+        except ValueError:
+            prices = None
+        if prices:
+            usd = [ledger.money(self.tokens_of(g), prices, g.get("agent") or "")[0] for g in groups]
+            line += f"; ${sum(x for x in usd if x is not None):,.2f} by prices.toml"
+        return [line]
+
+    def cost(self):
+        """Tokens per group, chapter and lane, for every attempt of every group that has started; money only with prices."""
+        q = load(self.queue_path, None) or []
+        known = {g["id"]: g for g in q}
+        rows = [{"id": g["id"], "chapter": g["chapter"], "agent": g.get("agent") or "?", "status": g["status"], "usage": self.tokens_of(g)}
+                for g in q if g["status"] in ("running", "done", "failed")]
+        old = os.path.join(self.root, "groups", ".old")              # attempts set aside by `requeue`: their tokens were used too
+        for name in sorted(os.listdir(old), key=nat) if os.path.isdir(old) else []:
+            g = known.get(name.rsplit(".", 1)[0], {})
+            rows.append({"id": name.rsplit(".", 1)[0] + " (earlier attempt)", "chapter": g.get("chapter", "?"), "agent": g.get("agent") or "?",
+                         "status": "set aside", "usage": ledger.read_group(os.path.join(old, name))})
+        if not rows:
+            print("no group has started yet: nothing to count")
+            return
+        try:
+            prices = ledger.load_prices(self.root)
+        except ValueError as e:
+            sys.exit(str(e))
+        print(ledger.report(rows, prices))
 
     def requeue(self, ids):
         q = self.queue()
@@ -890,6 +964,10 @@ def main(argv):
     if cmd == "requeue":
         root = rest[0] if rest and os.path.exists(os.path.join(rest[0], "run.toml")) else "."
         return Run(root).requeue(rest[1:] if root != "." else rest)
+    if cmd == "cost":
+        if len(rest) > 1 or any(x.startswith("-") for x in rest):
+            sys.exit("usage: run.py cost [RUN_DIR]     e.g. run.py cost runs/my-series")
+        return Run(rest[0] if rest else ".").cost()
     if cmd in ("run", "status"):
         lane = None
         for i, x in enumerate(rest):
