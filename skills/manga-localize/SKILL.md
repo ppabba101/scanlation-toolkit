@@ -384,7 +384,7 @@ A person's name or a one-word shout goes on ONE line where it fits there at a re
 size, unsqueezed. Where one line would be undersized (the typesetter prints UNDERSIZED),
 break it ONCE at a syllable boundary with a hyphen: a four-syllable name in a tall
 narrow balloon is set as two lines, `"lines": ["TAKA-", "HASHI"]`. It is never squeezed
-(`"scale_x": 1` holds it at full width) and never delivered undersized.
+and never delivered undersized.
 
 English is read level: never turn a line sideways to fit a narrow
 balloon; rotate only what the source itself draws on a slant. `letter` marks type

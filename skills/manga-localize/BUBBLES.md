@@ -89,7 +89,7 @@ scope: leave them as they are. Run the tools from the page folder.
      readable size, unsqueezed. Where one line would be undersized (the typesetter
      prints UNDERSIZED), break it ONCE at a syllable boundary with a hyphen: a
      four-syllable name in a tall narrow balloon is set as two lines, `"lines":
-     ["TAKA-", "HASHI"]`. It is never squeezed (`"scale_x": 1` holds it at full width)
+     ["TAKA-", "HASHI"]`. It is never squeezed
      and never delivered undersized.
    - a `JOINED BALLOON` line under the table: two balloons drawn touching, open where
      they meet, are one piece of paper, and each region's interior ran into the other
