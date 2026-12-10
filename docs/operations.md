@@ -91,3 +91,73 @@ new group is started; the running ones finish. It is enforced only when `prices.
   `run.py cost` after the first group to see that yours are being counted before relying on the cap.
 
 It caps agent tokens only. Use `max_paid_calls` for the image-model and reader calls.
+
+## A stuck agent: `[run] idle_minutes`
+
+An agent can hang without ending: a login that expired mid-run, a network call that never returns, a tool
+waiting for input. Until now only `max_minutes` caught it, hours later.
+
+```toml
+[run]
+idle_minutes = 30      # 0 = off
+idle_stop = false
+```
+
+A group counts as quiet when nothing under its folder has changed for that long: no line added to `agent.log`
+or the agent's event stream, no file written, made or removed in any page folder. A quiet group is reported
+once: a line `IDLE:` in `run.log`, a message through the notify command, and a mark in `run.py status`. If it
+writes again the mark is cleared. With `idle_stop = true` it is stopped instead and filed as failed with the
+reason, like a group that ran past `max_minutes`; `run.py requeue` puts it back.
+
+Choosing the figure:
+
+- An agent is legitimately silent while the model thinks, while an image edit is in flight (up to ten minutes by
+  the tools' own timeout) and while art is restored on a slow machine. Thirty minutes is a starting guess, not a
+  measured figure. Run with `idle_stop = false` first and see what gets reported.
+- A wrapper that waits out a short-term limit writes nothing while it waits. `rig/agents/agy-agent.sh` sleeps
+  until the five-hour limit refills, which can be hours: with it, leave `idle_stop` off, or keep groups from
+  starting into a spent window with the lane's `hold_until` ([scheduling.md](scheduling.md)).
+- Time during which the runner itself made no pass (the machine slept, or a pass was held up for more than five
+  minutes) is not counted against the agents; `run.log` says when that happened.
+
+This catches an agent that has stopped writing. It does not catch one that is busy doing the same thing over
+and over. Both rules were exercised with stand-in agents and an injected clock, not yet on a real run.
+
+## A dead runner: `[notify] heartbeat`
+
+`[notify] command` tells you when a run ends or pauses itself. It cannot tell you that the runner was killed,
+that the machine went to sleep or that the disk filled, because then nothing is left to send the message. A
+heartbeat turns that around: the runner signals on every pass, and something outside the machine raises the
+alarm when the signals stop.
+
+```toml
+[notify]
+heartbeat = "https://your-monitor.example/ping/<your check's id>"
+# or a command:  heartbeat = "touch /some/shared/folder/runner-alive"
+```
+
+- A value that starts with `http://` or `https://` is fetched with a plain GET, exactly as written. No query,
+  body or header about the run is added: the monitor learns only that the request arrived.
+- Anything else is run as a shell command in the run folder.
+- It is sent once per pass of the runner, so every `poll_seconds` (30 by default) unless a pass takes longer.
+  Packing a chapter can hold a pass up for some minutes: give the monitor a grace period of ten minutes or more.
+- A heartbeat that fails never stops or slows the run beyond its ten-second timeout. `run.log` says once that it
+  is failing, and once when it answers again.
+
+Any service that alerts when a URL has not been called for a while will do; the open-source Healthchecks
+(self-hosted or hosted) works this way, and so does a cron job on another machine that checks the age of a file
+the command touches. The heartbeat also stops when the run ends normally. The notify command tells the two
+apart: a "Run finished" message means it ended, silence with no message means it died. Tried against a local
+stand-in server only, not against a real monitoring service.
+
+## A progress line every few hours: `[notify] digest_hours`
+
+```toml
+[notify]
+command = '''your-notifier "$RIG_MESSAGE"'''
+digest_hours = 6
+```
+
+Every that many hours the notify command gets one line: pages lettered and groups finished and failed since the
+run began, groups running and waiting, paid calls, any group that has written nothing lately, and the agents'
+tokens when they are known. The same line goes to `run.log`.

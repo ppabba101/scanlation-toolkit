@@ -71,7 +71,9 @@ draw on one allowance, and `rate` measured from a real run already includes both
 
 - macOS may refuse a background program access to Desktop, Documents, Downloads and cloud-drive folders. Keep the
   pages and the run folder elsewhere, and run one pass from the timer (not from your terminal) before trusting it.
-- A laptop on battery with the lid closed sleeps whatever the scheduler wants.
+- A laptop on battery with the lid closed sleeps whatever the scheduler wants. `[notify] heartbeat` lets a
+  monitor on another machine tell you when that, or anything else, has stopped the runner
+  ([operations.md](operations.md)).
 - The scheduler has been unit-tested and run end to end with a stand-in agent. The window arithmetic and the stop
   rules are the ones a long real run used for weeks; this generic form of them has not yet driven a real
   subscription run. Do a `--dry-run` each day of your first week and compare it with what you expect.
