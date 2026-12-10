@@ -222,6 +222,12 @@ def cmd_check(a) -> None:
         heat[dilate(lost, 1)] = (30, 90, 230)
         save_rgb(heat, a.heat)
         print(f"heatmap (red = old lettering left, blue = art whited out) -> {a.heat}")
+    if getattr(a, "interiors", None):
+        # inside each balloon: anything that is neither its paper nor the new lettering (interiors.py)
+        from . import interiors
+        res["interiors"] = interiors.sweep(gs, gf, letters, interiors.interior_paths(a.interiors), a.min_interior)
+        res["interiors_clear"] = interiors.report(res["interiors"], bool(a.letters), a.min_interior)
+        ok = ok and res["interiors_clear"]
     if a.json:
         write_json(res, a.json)
     if not ok:

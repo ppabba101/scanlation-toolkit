@@ -251,13 +251,20 @@ def main() -> None:
     s.add_argument("--heat"); s.add_argument("--json")
     s.set_defaults(fn=verify.cmd_diff)
 
-    s = sub.add_parser("check", help="numeric check for the classic failures: old lettering left behind, art whited out")
+    s = sub.add_parser("check", help="numeric check for the classic failures: old lettering left behind, art whited out",
+                       epilog="example:  mt check --source source.png --final final.png --glyph masks/all.text.png --letters work/letters.png "
+                              "--interiors masks --json work/check.json   (--interiors lists, balloon by balloon, ink that is not the new lettering: "
+                              "a list to look at, not a verdict)")
     s.add_argument("--source", required=True); s.add_argument("--final", required=True)
     s.add_argument("--glyph", action="append", required=True, help="mask(s) of the source lettering that was removed")
     s.add_argument("--letters", action="append", help="mask(s) or RGBA layer(s) of the new lettering")
     s.add_argument("--max-residue", type=int, default=150); s.add_argument("--max-lost", type=int, default=150)
     s.add_argument("--max-blob", type=int, default=15, help="any single leftover or whited-out blob this big fails the page")
     s.add_argument("--min-continuity", type=float, default=0.45, help="restored-ink / surrounding-ink ratio below which a region counts as blank")
+    s.add_argument("--interiors", action="append", help="also sweep each balloon interior on the finished page for ink that is not the new lettering "
+                                                        "(left-over furigana, a stroke outside the glyph mask): a folder of <id>.int.png (masks/), or mask files; repeatable. "
+                                                        "Scan grain and small drawings inside a balloon are listed too: it prints sizes and boxes to look at, not a verdict")
+    s.add_argument("--min-interior", type=int, default=6, help="--interiors: a mark smaller than this many pixels is not listed")
     s.add_argument("--heat"); s.add_argument("--json")
     s.set_defaults(fn=verify.cmd_check)
 

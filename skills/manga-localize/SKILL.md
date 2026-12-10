@@ -87,7 +87,7 @@ by expanding a variable.
 | | `style --mask` | measured size and weight of source lettering |
 | | `letter --job` | typeset dialogue from `job.json` |
 | check | `diff a b --allow` | did anything change outside the masks you declared |
-| | `check` | old lettering left behind, art whited out, blank patches where art should continue |
+| | `check [--interiors masks]` | old lettering left behind, art whited out, blank patches where art should continue; with `--interiors`, ink inside a balloon that is not the new lettering |
 | | `lint job.json --page final.png` | faults a rule can name, in the English (punctuation, spacing, forced breaks, dropped figures) and in the set lettering (overlap, on the outline, squeezed, tight lines, uneven sizes) |
 | | `sfxstyle` | does a new effect match the one it replaces: footprint, fill, stroke weight |
 | | `secondread`, `readback` | what another model family sees on the page; whether an English effect reads in English order |
@@ -361,6 +361,17 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    at 2x: a fragment of old lettering is fixed by
    the one-restore rule; art that carries on, or the outline of your own new effect, is
    noted in one line of the report.
+
+   Add `--interiors masks` to the same command and it also sweeps the inside of every
+   balloon (each `masks/<id>.int.png`) for ink that is neither the balloon's paper nor
+   the new lettering: furigana left beside a column, a small trailing character, a
+   stroke that lay just outside the glyph mask, none of which is under the mask
+   `check` looks under. It prints, balloon by balloon, each mark's box and size and
+   whether it was in the source, and exits 1 when any balloon holds one. It is a list
+   to look at, not a verdict: a sweat drop or heart the artist drew in the balloon, a
+   mark you left as drawn and dark scan grain are listed too. Crop each box at 3x
+   beside the source; erase what is left-over lettering (`fill --mask` in a white
+   balloon) and name the rest in one line of the report.
 
    **Lint, with no model.** `lint job.json --page final.png --json work/lint.json` reads
    the English in the job file and measures the set lettering. In the text it lists what breaks a lettering convention, each with the region, the
