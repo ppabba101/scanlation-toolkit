@@ -71,6 +71,33 @@ def test_the_same_page_at_twice_the_size_and_a_block_on_a_slant_are_clean_too(tm
     assert r.returncode == 0 and got == [], r.stdout + r.stderr
 
 
+def test_line_boxes_follow_the_drawn_ink_where_the_report_records_it(tmp_path):
+    """Lines were placed from Pillow's advances, which leave out the face's pair kerning the typesetter draws with:
+    on a kerned face each box was several px wider than the ink. A report with "ink_bbox" and "line_pitch" now
+    places them as drawn; an older report without them is still measured the old way."""
+    d = page(tmp_path, [{"id": "b1", "text": "WAVY TOYS AVATAR WAVY TOYS", "shape": shape(1)}])
+    rep = json.load(open(d / "final.png.letter.json"))
+    row = rep["regions"][0]
+    assert len(row["lines"]) > 1 and row["line_pitch"] and row["ink_bbox"]
+    job = json.load(open(d / "job.json"))
+
+    def extent(report):
+        b = lintlayout.blocks(report, job, str(d))[0]
+        pts = np.concatenate(b["polys"])
+        return [pts[:, 0].min(), pts[:, 1].min(), pts[:, 0].max(), pts[:, 1].max()], b
+    (x0, y0, x1, y1), b = extent(rep)
+    ink = row["ink_bbox"]
+    assert abs(x0 - ink[0]) <= 2 and abs(x1 - ink[2]) <= 2 and abs(y0 - ink[1]) <= 2, ((x0, y0, x1, y1), ink)
+    assert b["pitch"] == row["line_pitch"]
+    old = json.loads(json.dumps(rep))
+    for k in ("ink_bbox", "line_pitch"):
+        old["regions"][0].pop(k)
+    (ox0, _, ox1, _), _ = extent(old)
+    assert (x0 - ox0) + (ox1 - x1) >= 6, "the old measurement is kept for an older report, and it is wider than the ink"
+    r, got = lint(d)
+    assert r.returncode == 0 and got == [], r.stdout
+
+
 def test_two_blocks_that_lie_on_each_other_are_reported_with_the_place(tmp_path):
     regions = [{"id": "b1", "text": "HELLO THERE, HOW ARE YOU?", "shape": shape(1)}, {"id": "b2", "text": "I AM QUITE WELL.", "shape": shape(1)},
                {"id": "b3", "text": "FINE DAY.", "shape": shape(3)}]

@@ -133,7 +133,23 @@ def blocks(report: dict, job: dict, base_dir: str, inventory=None) -> list[dict]
                 b.update(font_obj=font, cap_top=cap[1], cap_h=cap[3] - cap[1], pitch=float(b["size"]) * S * spacing, stroke=stroke,
                          cx=(rep["shape_c"][0] + off[0]) * S, cy=(rep["shape_c"][1] + off[1]) * S,
                          angle=float(raw.get("rotate") or 0) if rep.get("rotated") else 0.0)
-                _place(b)
+                top = None
+                ink_bb, pitch = rep.get("ink_bbox"), rep.get("line_pitch")
+                if isinstance(pitch, (int, float)) and pitch > 0 and isinstance(ink_bb, (list, tuple)) and len(ink_bb) == 4:
+                    # A report that records the drawn block: its lines are placed as the typesetter drew them, with the
+                    # face's kerned widths and the recorded pitch, from the top and middle of the ink. (An older report
+                    # has neither, and its lines are placed from Pillow's advances, a few px off on a kerned face.)
+                    from . import typeface
+                    face = typeface.face(path)
+                    b["widths"] = [face.pen(ln, font.size)[1] * b["sx"] + 2 * stroke for ln in b["lines"]]
+                    b["pitch"] = float(pitch) * S
+                    if not b["angle"]:                          # the box of a turned block says little about its lines
+                        x0, y0, x1, _ = (float(v) * S for v in ink_bb)
+                        first = font.getbbox(b["lines"][0], anchor="ls")
+                        b["cx"] = (x0 + x1) / 2
+                        if first[3] > first[1]:
+                            top = y0 + stroke - first[1] + cap[1]
+                _place(b, top)
         elif isinstance(rep.get("ink_bbox"), (list, tuple)) and len(rep["ink_bbox"]) == 4:
             x0, y0, x1, y1 = (v * S for v in rep["ink_bbox"])
             b["polys"] = [np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], np.float32)]
@@ -151,7 +167,7 @@ def _place(b: dict, top: float | None = None) -> None:
     c, s = math.cos(th), math.sin(th)
     b["polys"] = []
     for i, ln in enumerate(b["lines"]):
-        w = b["font_obj"].getlength(ln) * b["sx"] + 2 * b["stroke"]
+        w = b["widths"][i] if b.get("widths") else b["font_obj"].getlength(ln) * b["sx"] + 2 * b["stroke"]
         ya = y + i * b["pitch"]
         pts = [(-w / 2, ya - b["cy"]), (w / 2, ya - b["cy"]), (w / 2, ya + b["cap_h"] - b["cy"]), (-w / 2, ya + b["cap_h"] - b["cy"])]
         b["polys"].append(np.array([[b["cx"] + dx * c + dy * s, b["cy"] - dx * s + dy * c] for dx, dy in pts], np.float32))
