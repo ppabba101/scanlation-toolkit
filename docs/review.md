@@ -45,6 +45,23 @@
   the character's own. Only the line's own stated subject is tested, so a pronoun is never matched to a person
   by guesswork, and a line without a `subject` is never asked about. It is a question, with no wording proposed:
   the "her" may be someone else's. Tried on drawn test pages only.
+- **Lint findings join it too.** In a page folder, `mt lint job.json --page final.png --json work/lint.json`
+  names, with no model, faults in the English (an ellipsis that is not three dots, a dash of the wrong length
+  or two ways of writing one on a page, `!?` for `?!`, stray spaces, THE THE, an unpaired quotation mark or
+  bracket, a forced line of punctuation alone, a forced break inside a glossary name, leaked markup) and in
+  the set lettering (two blocks on each other, lettering on or past its balloon's outline, type set under 90%
+  of its width, lines that run together). It also asks questions: a figure in the Japanese with none in the
+  English, a line far longer or shorter for its Japanese than the page's others, dialogue sizes that differ
+  by more than half again, lettering on a ground almost its own colour, and, where the optional word list is
+  installed (`pip install -e ".[spell]"`), a word in no word list. The runner's brief asks every agent to run
+  it and correct what it can; `review.py index` reads what `work/lint.json` still lists and files each as a
+  proposed note. The certain corrections on one line arrive as ONE note carrying the corrected line, so
+  Confirm re-sets it on the spot at no cost; everything else is a question about the region. A finding on a
+  line that has been reworded since is dropped. `mt check --interiors masks`, which lists ink inside a
+  balloon that is not the new lettering (left-over furigana, a stroke outside the mask), is for the agent:
+  it is printed and written to `work/check.json` and does not join this queue. The limits behind these
+  findings are starting values, and all of this has been tried on drawn test pages only, not on a real
+  chapter.
 - **No note is ever stuck.** A fix you reject goes to an agent with your words. A note that failed, came back
   with an agent's question, or sits in a staged job you will not run can be reopened (with your answer) or
   dropped. A page cannot be approved while a note on it is unsettled.

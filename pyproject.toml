@@ -15,6 +15,7 @@ dependencies = ["numpy", "opencv-python-headless", "pillow", "fonttools"]   # fo
 restore = ["torch"]                      # art restoration on this machine or in restore_server.py
 modal = ["modal"]                        # art restoration as a Modal app
 scanclean = ["torch", "spandrel>=0.4.2", "safetensors", "einops"]   # spandrel 0.4.2 includes the colour model's architecture (FDAT)
+spell = ["pyspellchecker"]             # the word list behind `mt lint`'s spelling rule (MIT); without it that one rule is skipped
 dev = ["pytest"]
 
 [tool.pytest.ini_options]

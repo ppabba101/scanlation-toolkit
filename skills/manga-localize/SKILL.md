@@ -90,7 +90,8 @@ by expanding a variable.
 | | `style --mask` | measured size and weight of source lettering |
 | | `letter --job` | typeset dialogue from `job.json` |
 | check | `diff a b --allow` | did anything change outside the masks you declared |
-| | `check` | old lettering left behind, art whited out, blank patches where art should continue |
+| | `check [--interiors masks]` | old lettering left behind, art whited out, blank patches where art should continue; with `--interiors`, ink inside a balloon that is not the new lettering |
+| | `lint job.json --page final.png` | faults a rule can name, in the English (punctuation, spacing, forced breaks, dropped figures) and in the set lettering (overlap, on the outline, squeezed, tight lines, uneven sizes) |
 | | `sfxstyle` | does a new effect match the one it replaces: footprint, fill, stroke weight |
 | | `secondread`, `readback` | what another model family sees on the page; whether an English effect reads in English order |
 | | `stylecheck CHAPTER` | which style or face each page of a chapter used, and where pages disagree |
@@ -412,6 +413,49 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    inventory.json --failed work/check.json --out views/failed.png` lays out everything it
    flagged in one picture, each place outlined in red on the result, including places
    that lie in no region you listed.
+
+   Add `--interiors masks` to the same command and it also sweeps the inside of every
+   balloon (each `masks/<id>.int.png`) for ink that is neither the balloon's paper nor
+   the new lettering: furigana left beside a column, a small trailing character, a
+   stroke that lay just outside the glyph mask, none of which is under the mask
+   `check` looks under. It prints, balloon by balloon, each mark's box and size and
+   whether it was in the source, and exits 1 when any balloon holds one. It is a list
+   to look at, not a verdict: a sweat drop or heart the artist drew in the balloon, a
+   mark you left as drawn and dark scan grain are listed too. Crop each box at 3x
+   beside the source; erase what is left-over lettering (`fill --mask` in a white
+   balloon) and name the rest in one line of the report.
+
+   **Lint, with no model.** `lint job.json --page final.png --json work/lint.json` reads
+   the English in the job file and measures the set lettering. In the text it lists what breaks a lettering convention, each with the region, the
+   line and why: an ellipsis that is not three dots, a dash of the wrong length or two
+   ways of writing a dash on one page, `!?` for `?!`, double spaces and a space before
+   punctuation, THE THE, a quotation mark or bracket with no partner, a forced line
+   that is punctuation alone, a forced break inside a name the glossary lists, and
+   markup or a placeholder left in the text. Lines marked `!` are corrected in
+   `job.json` and re-set with `letter` (free); the tool prints the corrected line where
+   it is not in doubt and never changes the job itself. Lines marked `?` are questions:
+   a figure in the Japanese with none in the English, a line far longer or shorter for
+   its Japanese than the page's others (a dropped clause, an added explanation), a word
+   in no word list. Read each beside its Japanese; if it is right, leave it. Sound
+   effects and drawn text are read for leaked markup only. `--dash double` or `--dash
+   em` states the series' one way of writing a dash; spelling runs only where the
+   optional word list is installed (the tool says when it was skipped).
+
+   With `--page` it also measures where the typesetter's blocks ended up, from
+   `final.png.letter.json`, `work/letters.png` and the interiors under `masks/`:
+   `text-overlap` (two typeset blocks lie on each other), `crosses-outline` (lettering
+   outside its balloon's interior, or within 2 px of its edge at a page 1170 px high),
+   `squeezed` (set narrower than 90% of its width), `tight-leading` (the gap between
+   lines under a quarter of a capital's height), and as questions `size-spread` (the
+   page's dialogue in one face differs by more than 1.5 times, every block listed) and
+   `low-contrast` (lettering with no outline on a ground almost its own colour; it says
+   nothing about lettering over screentone, which you judge by eye). Each prints its
+   numbers and the box to look at. The fix is always in the job: shorter wording, a
+   `text_short`, other breaks, a smaller size, `"fill": "auto"` or a thin outline; never a
+   box behind the text. Sound effects lie over art on purpose and are measured for
+   `squeezed` only. The limits are starting values tried on drawn pages: a finding is
+   something to look at, like a `check` blob. Leave the last run's `work/lint.json` in
+   place: the review tool turns what it still lists into questions for the reviewer.
 3. Look at every region. `mt tiles source.png final.png --regions inventory.json
    --regions job.json --out views/tiles.png` puts each one on numbered sheets, source
    beside result, and prints an index: tile number, region id, its box, the area shown

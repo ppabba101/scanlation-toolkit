@@ -232,6 +232,10 @@ class Review:
                       for rid, r in regs.items() if r.get("typeset") and CJK.search(r.get("en") or "")]
             flags += text.get(p["id"], [])
             flags += translation_flags(os.path.join(self.at(p, "dir"), "work", "translation-check.json"), regs)   # `mt secondread --translation`
+            # what `mt lint --json work/lint.json` left in the page folder; a finding on a line reworded since is out of date
+            lint = load(os.path.join(self.at(p, "dir"), "work", "lint.json")) if p.get("dir") else None
+            flags += [f for f in (lint.get("flags") or [] if isinstance(lint, dict) else []) if isinstance(f, dict)
+                      and ("en" not in f or norm(f["en"]) == norm((regs.get(f.get("region") or "") or {}).get("en")))]
             for f in flags:
                 reg = regs.get(f.get("region") or "")
                 box = f.get("box") if is_box(f.get("box")) else (reg or {}).get("box")

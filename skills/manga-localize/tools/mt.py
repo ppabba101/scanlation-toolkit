@@ -8,7 +8,7 @@ All coordinates are source-page pixels. Boxes are x0,y0,x1,y1. Point lists are
   select    ink, flood, hollowmask, shape, union, probe (what is at a point, before it is used as a seed)
   clean     balloons, fill, whiten, deyellow, restore (LaMa), inpaint, paint, edit (image model)
   letter    letter, style, sfxdescribe, quad (lettering on a surface in perspective)
-  check     diff, check, stylecheck, sfxstyle, secondread and readback (a vision model)
+  check     diff, check, lint, stylecheck, sfxstyle, secondread and readback (a vision model)
   setup     doctor (what is installed and reachable; no paid call)
 
 Pictures written for looking at (grid, crop, sheet, tiles, probe, every --preview) are fitted to a view budget, MT_VIEW_MAX or
@@ -24,7 +24,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from mtlib import balloons, budget, doctor, erase, lama, letter, masks, model, probe, read, style, surface, tiles, verify, view  # noqa: E402
+from mtlib import balloons, budget, doctor, erase, lama, letter, lint, masks, model, probe, read, style, surface, tiles, verify, view  # noqa: E402
 from mtlib import judge  # noqa: E402
 
 
@@ -296,13 +296,20 @@ def main() -> None:
     s.add_argument("--heat"); s.add_argument("--json")
     s.set_defaults(fn=verify.cmd_diff)
 
-    s = sub.add_parser("check", help="numeric check for the classic failures: old lettering left behind, art whited out")
+    s = sub.add_parser("check", help="numeric check for the classic failures: old lettering left behind, art whited out",
+                       epilog="example:  mt check --source source.png --final final.png --glyph masks/all.text.png --letters work/letters.png "
+                              "--interiors masks --json work/check.json   (--interiors lists, balloon by balloon, ink that is not the new lettering: "
+                              "a list to look at, not a verdict)")
     s.add_argument("--source", required=True); s.add_argument("--final", required=True)
     s.add_argument("--glyph", action="append", required=True, help="mask(s) of the source lettering that was removed")
     s.add_argument("--letters", action="append", help="mask(s) or RGBA layer(s) of the new lettering")
     s.add_argument("--max-residue", type=int, default=150); s.add_argument("--max-lost", type=int, default=150)
     s.add_argument("--max-blob", type=int, default=15, help="any single leftover or whited-out blob this big fails the page")
     s.add_argument("--min-continuity", type=float, default=0.45, help="restored-ink / surrounding-ink ratio below which a region counts as blank")
+    s.add_argument("--interiors", action="append", help="also sweep each balloon interior on the finished page for ink that is not the new lettering "
+                                                        "(left-over furigana, a stroke outside the glyph mask): a folder of <id>.int.png (masks/), or mask files; repeatable. "
+                                                        "Scan grain and small drawings inside a balloon are listed too: it prints sizes and boxes to look at, not a verdict")
+    s.add_argument("--min-interior", type=int, default=6, help="--interiors: a mark smaller than this many pixels is not listed")
     s.add_argument("--heat"); s.add_argument("--json")
     s.set_defaults(fn=verify.cmd_check)
 
@@ -312,6 +319,30 @@ def main() -> None:
             "--view-max", metavar="BUDGET",
             help=f"largest view this command may write: {budget.FORMS}. Default: {budget.ENV} in the environment, else "
                  f"{budget.DEFAULT}. Views are fitted to it before rulers and labels are drawn. Example: --view-max 2576,3.7mp")
+
+    s = sub.add_parser("lint", help="faults in the page's English that need no model to name: punctuation, spacing, breaks, figures",
+                       formatter_class=argparse.RawDescriptionHelpFormatter,
+                       description="Reads the English in a page's job file and lists what breaks a lettering convention (!) and what\n"
+                                   "only deserves a look (?). It changes nothing: correct job.json and run `letter` again.\n"
+                                   "Sound effects and drawn text are read for leaked markup only.\n\n"
+                                   "With --page it also measures the finished lettering from the typesetter's report and the page.\n\n"
+                                   "example:  mt lint job.json --page final.png --json work/lint.json\n\nrules for the text:\n"
+                                   + "\n".join(f"  {k:<19} {v}" for k, v in lint.RULES.items())
+                                   + "\nrules for the finished lettering (--page):\n"
+                                   + "\n".join(f"  {k:<19} {v}" for k, v in lint.LAYOUT_RULES.items()),
+                       epilog="Exit status 1 when a line marked ! was found; questions alone leave it 0.")
+    s.add_argument("job", help="the page's job.json")
+    s.add_argument("--inventory", help="inventory.json: says which regions are effects or drawn text, and gives the Japanese where the job has none (default: the one beside the job)")
+    s.add_argument("--glossary", help="the series glossary: its names are not broken across lines, its words are not spelling mistakes (default: glossary.json beside the job or one folder up)")
+    s.add_argument("--dash", choices=["double", "em"], help="how this series writes a dash: two hyphens, or the dash character. Without it only a wrong length and a page that mixes the two are reported")
+    s.add_argument("--words", action="append", help="a word list for the spelling rule, one word a line (repeatable); default: pyspellchecker when it is installed")
+    s.add_argument("--no-spell", action="store_true", help="do not run the spelling rule")
+    s.add_argument("--page", help="the finished page: also measure the set lettering (blocks that overlap, lettering on its balloon's outline, squeezed type, tight lines, sizes that differ)")
+    s.add_argument("--letter", help="the typesetter's report for that page (default: PAGE.letter.json)")
+    s.add_argument("--layer", help="the lettering layer `letter --layer-out` wrote (default: work/letters.png beside the job)")
+    s.add_argument("--masks", help="folder of balloon interiors, <region id>.int.png (default: masks/ beside the job)")
+    s.add_argument("--json", help="write the findings here (work/lint.json is where the review tool looks)")
+    s.set_defaults(fn=lint.cmd_lint)
 
     a = p.parse_args()
     if a.cmd == "letter" and not a.dry_run and not a.out:
