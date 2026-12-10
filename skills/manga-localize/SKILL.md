@@ -88,6 +88,7 @@ by expanding a variable.
 | | `letter --job` | typeset dialogue from `job.json` |
 | check | `diff a b --allow` | did anything change outside the masks you declared |
 | | `check` | old lettering left behind, art whited out, blank patches where art should continue |
+| | `lint job.json` | faults in the English that a rule can name: punctuation, spacing, forced breaks, dropped figures |
 | | `sfxstyle` | does a new effect match the one it replaces: footprint, fill, stroke weight |
 | | `secondread`, `readback` | what another model family sees on the page; whether an English effect reads in English order |
 | | `stylecheck CHAPTER` | which style or face each page of a chapter used, and where pages disagree |
@@ -360,6 +361,22 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    at 2x: a fragment of old lettering is fixed by
    the one-restore rule; art that carries on, or the outline of your own new effect, is
    noted in one line of the report.
+
+   **Lint, with no model.** `lint job.json --json work/lint.json` reads the English in the
+   job file and lists what breaks a lettering convention, each with the region, the
+   line and why: an ellipsis that is not three dots, a dash of the wrong length or two
+   ways of writing a dash on one page, `!?` for `?!`, double spaces and a space before
+   punctuation, THE THE, a quotation mark or bracket with no partner, a forced line
+   that is punctuation alone, a forced break inside a name the glossary lists, and
+   markup or a placeholder left in the text. Lines marked `!` are corrected in
+   `job.json` and re-set with `letter` (free); the tool prints the corrected line where
+   it is not in doubt and never changes the job itself. Lines marked `?` are questions:
+   a figure in the Japanese with none in the English, a line far longer or shorter for
+   its Japanese than the page's others (a dropped clause, an added explanation), a word
+   in no word list. Read each beside its Japanese; if it is right, leave it. Sound
+   effects and drawn text are read for leaked markup only. `--dash double` or `--dash
+   em` states the series' one way of writing a dash; spelling runs only where the
+   optional word list is installed (the tool says when it was skipped).
 3. Zoom every region yourself at 3–4×. Do not judge at 1×.
 4. **Second read of the finished page.** `mt secondread final.png --out
    work/secondread-final.json` lists only non-English lettering still showing. Crop

@@ -8,7 +8,7 @@ All coordinates are source-page pixels. Boxes are x0,y0,x1,y1. Point lists are
   select    ink, flood, hollowmask, shape, union
   clean     balloons, fill, whiten, deyellow, restore (LaMa), inpaint, paint, edit (image model)
   letter    letter, style, sfxdescribe, quad (lettering on a surface in perspective)
-  check     diff, check, stylecheck, sfxstyle, secondread and readback (a vision model)
+  check     diff, check, lint, stylecheck, sfxstyle, secondread and readback (a vision model)
   setup     doctor (what is installed and reachable; no paid call)
 
 Needs: Python 3.11+, pillow, numpy, opencv-python-headless, fonttools. `restore` needs torch or a restore
@@ -21,7 +21,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from mtlib import balloons, doctor, erase, lama, letter, masks, model, read, style, surface, verify, view  # noqa: E402
+from mtlib import balloons, doctor, erase, lama, letter, lint, masks, model, read, style, surface, verify, view  # noqa: E402
 
 
 def main() -> None:
@@ -260,6 +260,23 @@ def main() -> None:
     s.add_argument("--min-continuity", type=float, default=0.45, help="restored-ink / surrounding-ink ratio below which a region counts as blank")
     s.add_argument("--heat"); s.add_argument("--json")
     s.set_defaults(fn=verify.cmd_check)
+
+    s = sub.add_parser("lint", help="faults in the page's English that need no model to name: punctuation, spacing, breaks, figures",
+                       formatter_class=argparse.RawDescriptionHelpFormatter,
+                       description="Reads the English in a page's job file and lists what breaks a lettering convention (!) and what\n"
+                                   "only deserves a look (?). It changes nothing: correct job.json and run `letter` again.\n"
+                                   "Sound effects and drawn text are read for leaked markup only.\n\n"
+                                   "example:  mt lint job.json --glossary ../glossary.json --json work/lint.json\n\nrules:\n"
+                                   + "\n".join(f"  {k:<19} {v}" for k, v in lint.RULES.items()),
+                       epilog="Exit status 1 when a line marked ! was found; questions alone leave it 0.")
+    s.add_argument("job", help="the page's job.json")
+    s.add_argument("--inventory", help="inventory.json: says which regions are effects or drawn text, and gives the Japanese where the job has none (default: the one beside the job)")
+    s.add_argument("--glossary", help="the series glossary: its names are not broken across lines, its words are not spelling mistakes (default: glossary.json beside the job or one folder up)")
+    s.add_argument("--dash", choices=["double", "em"], help="how this series writes a dash: two hyphens, or the dash character. Without it only a wrong length and a page that mixes the two are reported")
+    s.add_argument("--words", action="append", help="a word list for the spelling rule, one word a line (repeatable); default: pyspellchecker when it is installed")
+    s.add_argument("--no-spell", action="store_true", help="do not run the spelling rule")
+    s.add_argument("--json", help="write the findings here (work/lint.json is where the review tool looks)")
+    s.set_defaults(fn=lint.cmd_lint)
 
     a = p.parse_args()
     if a.cmd == "letter" and not a.dry_run and not a.out:
