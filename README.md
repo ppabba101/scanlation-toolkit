@@ -11,6 +11,32 @@ tools that measure instead of guessing. You then review the result and send corr
 **You must have the right to work on the pages you feed it.** Nothing in this repository fetches, includes or
 distributes manga, and the chapter runner will not start until you confirm that right in its settings.
 
+## Why it is built this way
+
+The usual design for this job is a pipeline: detect text, OCR it, translate it, inpaint, render, each stage a
+fixed program handing structured data to the next, with a model called at set points. This project is the
+opposite, on purpose.
+
+- **A small toolkit, not a pipeline.** Each tool does one plain thing to a picture (crop, mask, erase, typeset,
+  compare) and writes an image you can look at. There is no hidden state between them and nothing decides for
+  the agent what a page contains.
+- **Run in a harness the model already knows.** Coding agents are trained to read a document, run shell
+  commands, look at the result and try again. That is exactly how a page gets lettered, so the method is a
+  document (`SKILL.md`) and the interface is the command line. Nothing has to be taught about a framework.
+- **Judgement stays with the model, measuring stays with the tools.** A page that breaks the pattern (a shout
+  drawn across two panels, lettering on a curved sign) is handled the way a person would handle it: look closer,
+  pick another tool. A pipeline has to have foreseen it.
+- **It parallelises by starting more agents.** Jobs are independent folders. Twenty agents on a chapter is the
+  same setup as one, and consistency comes from shared files (a glossary, a style sheet) instead of shared code.
+- **It is easy to change.** Most changes to how pages are done are edits to a brief or a rule in the method, not
+  to code. A series with odd needs gets its own rules file.
+
+The use this was shaped by is working through long runs of older series that never had an English release:
+thousands of pages, done unattended, where the cost of a page and the ability to keep many agents busy matter
+more than shaving seconds off one page. This is the author's view of the trade, not a benchmark: the price is
+that an agent spends minutes of model time per page (figures in [docs/results.md](docs/results.md)), and that
+quality depends on the agent you give it.
+
 ## What is in here
 
 | Path | What it is |
