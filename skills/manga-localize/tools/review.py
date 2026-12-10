@@ -22,6 +22,8 @@ finished page until the reviewer accepts it.
   review.py sheet RUN [CHAPTER] --out FILE | --read FILE   the chapter's lines as a text file to proofread; read it back and
                                       every line you changed becomes a note (typeset lines are then re-set for free)
   review.py approve RUN PAGE...       the page is done; lapses by itself if the page image changes later
+  review.py sample RUN [--rate N [--seed S]]   mark one page in N of every chapter, chosen by the seed, to be read in full;
+                                      with no --rate: how many sampled pages passed or had a defect, by chapter and by lane
   review.py rule RUN --en RIGHT [--was WRONG]... [--ja SOURCE] [--section terms]   lock a rendering and find it on every page
   review.py stage RUN [--pages 4]     a folder and brief for an agent, from the notes that need one
   review.py ingest RUN JOB            check what the agent did and turn it into candidates
@@ -58,7 +60,10 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from mtlib import who  # noqa: E402
+from mtlib import sampling  # noqa: E402
 from mtlib.letter import shape_mask  # noqa: E402
+from mtlib.judge import review_flags as translation_flags  # noqa: E402
 
 KINDS = {
     "wording": "the English is wrong or reads badly",
@@ -74,6 +79,7 @@ KINDS = {
 OPEN = ("open", "proposed", "applied", "staged", "needs-info", "failed", "stale")   # still wants someone's attention
 FLAG_KINDS = {"effect-order": "effect"}                           # what a check calls a finding -> the reviewer's kinds
 SECTIONS = ("characters", "terms", "signs", "effects")
+CAST = ("pronoun", "first_person", "speech", "address", "voice", "cast_from")   # a character's typed fields (SERIES.md)
 
 
 def norm(s):
@@ -228,6 +234,11 @@ class Review:
             flags += [{"kind": "wording", "by": "text", "region": rid, "say": "Japanese characters in the English"}
                       for rid, r in regs.items() if r.get("typeset") and CJK.search(r.get("en") or "")]
             flags += text.get(p["id"], [])
+            flags += translation_flags(os.path.join(self.at(p, "dir"), "work", "translation-check.json"), regs)   # `mt secondread --translation`
+            # what `mt lint --json work/lint.json` left in the page folder; a finding on a line reworded since is out of date
+            lint = load(os.path.join(self.at(p, "dir"), "work", "lint.json")) if p.get("dir") else None
+            flags += [f for f in (lint.get("flags") or [] if isinstance(lint, dict) else []) if isinstance(f, dict)
+                      and ("en" not in f or norm(f["en"]) == norm((regs.get(f.get("region") or "") or {}).get("en")))]
             for f in flags:
                 reg = regs.get(f.get("region") or "")
                 box = f.get("box") if is_box(f.get("box")) else (reg or {}).get("box")
@@ -266,9 +277,9 @@ class Review:
         swept = {(n["page"], n.get("region")) for n in self.notes().values()
                  if str(n.get("by")).startswith("sweep:") and (n["status"] in OPEN or n["status"] == "dismissed")}
 
-        def flag(pid, rid, r, by, say, new=None):
+        def flag(pid, rid, r, by, say, new=None, kind=None):
             if (pid, rid) not in swept:                             # a rule's own sweep already asked about this line
-                out.setdefault(pid, []).append({"kind": ("term" if by == "glossary" else "wording") if r.get("typeset") else "effect",
+                out.setdefault(pid, []).append({"kind": kind or (("term" if by == "glossary" else "wording") if r.get("typeset") else "effect"),
                                                 "by": by, "region": rid, "say": say, "replace": new})
 
         gl = load(self.glossary_path()) or {}
@@ -305,6 +316,10 @@ class Review:
                 for pid, rid, r in rows2 if rows2 is not usual else []:
                     flag(pid, rid, r, "consistency", f'the same Japanese reads "{norm(first[2].get("en"))}" elsewhere (first on {first[0]} {first[1]})',
                          cased(first[2].get("en"), norm(r.get("en"))))
+        worded = {(n["page"], n.get("region")) for n in self.notes().values() if n["status"] == "accepted" and n.get("replace")}
+        for pid, rid, say in who.questions(regs_of, gl.get("characters")):   # an `unclear` speaker, hearer or subject; a pronoun against the cast sheet
+            if (pid, rid) not in worded:                            # (a line a person has since worded is settled)
+                flag(pid, rid, regs_of[pid][rid], "who", say, kind="wording")
         return out
 
     def styles(self, p):
@@ -328,6 +343,7 @@ class Review:
             if isinstance(e.get("id"), str) and is_box(e.get("box")):
                 out[e["id"]] = {"id": e["id"], "box": [int(v) for v in e["box"]], "kind": str(e.get("kind") or e.get("type") or ""),
                                 "ja": e.get("ja") or "", "en": e.get("text") or e.get("en") or e.get("english") or "", "typeset": False,
+                                **{k: norm(e[k]) for k in who.WHO if isinstance(e.get(k), str) and norm(e[k])},
                                 "parts": [[int(v) for v in x["box"]] for x in e.get("parts") or [] if isinstance(x, dict) and is_box(x.get("box"))]}
         rep = {r.get("id"): r for r in (load(os.path.join(d, "final.png.letter.json")) or {}).get("regions", []) if isinstance(r, dict)}
         for r in (load(os.path.join(d, "job.json")) or {}).get("regions", []):
@@ -807,6 +823,8 @@ class Review:
         entry = {"ja": ja or "", "en": norm(en), "was": was, "locked": True, "by": "reviewer"}
         rows = [x for x in gl.setdefault(section, []) if not (isinstance(x, dict) and ((ja_key and re.sub(r"\s+", "", x.get("ja") or "") == ja_key)
                                                                                        or norm(x.get("en")).lower() in [w.lower() for w in was]))]
+        for x in gl[section]:                                       # a renamed character is the same person: the cast sheet stays
+            entry.update({f: x[f] for f in CAST if x not in rows and isinstance(x, dict) and x.get(f) and f not in entry})
         gl[section] = rows + [entry]
         dump(gl, gp)
         lock.close()
@@ -1105,7 +1123,7 @@ def make_handler(rv):
                 if u.path == "/favicon.ico":
                     return self.send(204, b"", "image/x-icon")
                 if u.path == "/api/pages":
-                    return self.send(200, {"pages": rv.summary(), "kinds": KINDS, "sections": SECTIONS})
+                    return self.send(200, {"pages": rv.summary(), "kinds": KINDS, "sections": SECTIONS, "sample": sampling.view(rv.root)})
                 if u.path == "/api/page":
                     return self.send(200, rv.page_state(q["id"]))
                 if u.path == "/img" and "page" in q:
@@ -1206,6 +1224,9 @@ def main(argv=None):
     cmd("confirm", (["notes"], {"nargs": "+"}))
     cmd("dismiss", (["notes"], {"nargs": "+"}))
     cmd("approve", (["pages"], {"nargs": "+"}), (["--undo"], {"action": "store_true"}))
+    cmd("sample", (["--rate"], {"type": int, "metavar": "N", "help": "one page in N of every chapter (at least one a chapter)"}),
+        (["--seed"], {"metavar": "S", "help": "any word or number: the same seed and rate always choose the same pages"}),
+        (["--json"], {"action": "store_true"})).epilog = "example: review.py sample RUN --rate 10 --seed 7"
     cmd("rule", (["--en"], {"required": True}), (["--was"], {"action": "append", "default": []}), (["--ja"], {"default": ""}),
         (["--section"], {"default": "terms", "choices": list(SECTIONS)}))
     cmd("stage", (["--pages"], {"type": int, "default": 4}))
@@ -1290,6 +1311,8 @@ def main(argv=None):
             for pid in a.pages:
                 rv.approve(pid, undo=a.undo)
                 print(f"{pid}: {'approval withdrawn' if a.undo else 'approved'}")
+        elif a.cmd == "sample":
+            print("\n".join(sampling.command(rv.root, rv.add, a.rate, a.seed, a.json)))
         elif a.cmd == "rule":
             rid, free, drawn = rv.rule(a.en, a.was, a.ja, a.section)
             print(f"{rid}: locked in the glossary; {free} typeset line(s) to re-set for free (`review.py apply`), {drawn} drawn effect(s) proposed (each costs image calls: confirm the ones you want)")

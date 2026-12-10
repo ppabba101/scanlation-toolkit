@@ -25,7 +25,8 @@ that send image data to a model endpoint or a restore worker are listed in SKILL
 
 ## The series files
 
-They live in the run folder (`rig/run.py init` creates the first and third, empty):
+They live in the run folder (`rig/run.py init` creates the first, empty, and the third
+as a list of questions):
 
 - `glossary.json`: four lists, `characters`, `terms`, `signs`, `effects`. An entry is
   `{"ja": "<source text>", "en": "<the ONE English rendering>", "note": "<who they are and
@@ -38,16 +39,88 @@ They live in the run folder (`rig/run.py init` creates the first and third, empt
   finished lines with the glossary does not ask about them.
 - `styles.json`: every KIND of lettering the series uses (FONTS.md section 2). One style,
   one face, one weight.
-- `series.md`: the rules particular to this series, added to every page agent's brief:
-  the honorific policy with an example, name order, how stutters, laughter and trailing
-  off are written, anything a letterer new to the series gets wrong.
-- `synopsis.md` (optional, for you and for a skim or read agent): who is who and what
-  has happened, a paragraph per chapter. Page agents do not get it; they translate so
-  each line stands on its own.
+- `series.md`: the rules particular to this series, added to every page agent's brief.
+  `init` writes it as nine decisions to make once, each a question with an example
+  inside a comment (`prompts/series.template.md`): honorifics suffix by suffix, name
+  order, romanisation, address terms, the spelling of interjections, laughs and
+  stutters, each dialect speaker's treatment, translator's notes, wordplay, and units,
+  money and food. Write each answer under its comment. Comments (`<!-- -->`) are left
+  out of the brief, so an unanswered file adds nothing to it. Nothing checks finished
+  pages against these decisions yet; they are instructions to the agents.
+- `synopsis.md` (optional, for you and for a read agent): who is who and what has
+  happened, a paragraph per chapter. Page agents do not get it; what they get of the
+  story is the chapter carry-in, and nothing longer.
+- `context/<chapter>.md` (optional): the **chapter carry-in**, the one piece of story a
+  page agent is given. About 150 words under four labels: `Just happened:`, `On stage:`,
+  `Open referents:` (who "he" or "that" points back to going in) and `Withheld:` (what
+  the story is hiding, which nobody may give away in a pronoun). `<chapter>` is the
+  chapter's name as `run.py status` and `out/` show it. When the file exists the runner
+  puts it in the brief of every group of that chapter, marked as background that is not
+  to be lettered. Only its first 150 words are given (`[context] max_words` in
+  `run.toml`), and the run log warns when a file was cut. Write it yourself or let the
+  skim write it (Order, step 2), then correct it: it is plain text, anything inside
+  `<!-- -->` stays yours, and the skim never replaces a file that exists. It is short on
+  purpose. One published comparison of context lengths for manga translation (a single
+  2024 model, 214 pages) found that a short running summary helped and that longer
+  context did not; that is a reason to keep this small, not proof that it works here.
+
+### The cast sheet
+
+A `characters` entry may carry typed fields beside its name. They are where the things
+agents working apart get wrong about a person are decided once: the pronoun, what one
+character calls another, a voice that drifts. All are optional, and one line each: long
+notes make a model invent.
+
+| Field | What it holds |
+|---|---|
+| `pronoun` | the English pronoun for them: `he`, `she`, `they`. Or `withheld` when the story hides it: their lines and every line about them are then written with no gendered pronoun and no gendered word, until a person changes the field |
+| `first_person` | the Japanese self-reference (俺, 僕, あたし, わし, their own name) and how it is voiced in English |
+| `speech` | habits to keep: register, a tic, sentence endings, a laugh, how a dialect is treated |
+| `address` | what this character calls other people, honorifics included: `{"<their English name>": "<what>"}`, or one line |
+| `voice` | two or three English lines a person approved as sounding like them. Agents match the voice; they do not reuse the lines |
+
+An invented character, drawn up in full:
+
+```json
+{"ja": "ミオ", "en": "Mio", "note": "deckhand, 15; the lead",
+ "pronoun": "she",
+ "first_person": "あたし: casual; plain \"I\", always with contractions",
+ "speech": "short sentences that trail off when she is flustered; never swears; \"aye\" to the captain only",
+ "address": {"Doi": "Captain (never his name)", "Ren": "Ren, no honorific", "Sota": "big brother (お兄ちゃん), never his name"},
+ "voice": ["AYE, CAPTAIN. I'LL HAVE IT DONE BY THE BELL.", "I DIDN'T TAKE IT. I JUST... MOVED IT."],
+ "locked": true}
+```
+
+and one the story is hiding: `{"ja": "水先人", "en": "the pilot", "pronoun": "withheld",
+"note": "face never shown; say \"the pilot\" again where English wants a pronoun"}`.
+
+Who may write what:
+
+- **You** write and correct any field, and `"locked": true` on the entry makes it final,
+  exactly as it does for a rendering. `review.py rule` locks an entry when you rename a
+  character, and keeps the cast fields the old entry had.
+- **An agent's proposal** (a page agent's, the skim's) may supply `pronoun`,
+  `first_person`, `speech` and `address` for a new character, or for an existing entry
+  that lacks them and is not locked; `cast_from` on the entry records which group
+  supplied which field. A field that is there is never changed. A proposal with a
+  different pronoun from the one on the sheet is not taken and is written to `run.log`,
+  because two readers disagreeing about who someone is deserves a look.
+- **`voice` is yours alone.** The runner drops it from every proposal: lines nobody has
+  reviewed, handed round as examples, pass their mistakes on.
+
+One check reads the sheet, with no model: at `review.py index`, a finished line whose
+inventory entry names a character as its `subject`, and whose English has a gendered
+pronoun the sheet rules out for that character, becomes a question for the reviewer
+(`docs/review.md`). It only asks.
+
+The cast sheet has been exercised only with made-up entries in the test suite. Whether
+agents follow it, and whether it stops a voice drifting, has not been tried on a real
+chapter.
 
 **One writer.** Page agents never edit these files. They write `proposals.json` beside
 their copy of the glossary, in the same shape (a new name, term, sign or effect); the
-runner adds each proposal whose `ja` is new and never replaces an entry. Twenty agents
+runner adds each proposal whose `ja` is new and never replaces an entry (the one thing
+it adds to an existing entry is a cast-sheet field that entry lacks, above). Twenty agents
 writing one glossary at once is how a name comes out three ways. Two agents can still
 meet the same new sign in the same minute and choose differently: `rig/audit.py RUN_DIR`
 lists source strings that were worded or set differently across the run, and a reviewer
@@ -58,10 +131,19 @@ settles each with a rule.
 1. **The series files** before any page is lettered. Either write them yourself, or give
    one strong agent `prompts/agent-brief-series-bible.md`: it reads the first chapters in
    full and samples later ones.
-2. **Optionally, a skim in order** (`prompts/agent-brief-series-skim.md`): one agent,
-   chapters strictly in order, text out only. A translation needs what came before, and
-   reading a hundred chapters in full in order would take days; the skim is the cheap
-   sequential part that lets everything else run in parallel.
+2. **Optionally, a skim in order**: `python rig/run.py skim RUN_DIR`. One agent per
+   chapter, strictly in chapter order, each given the chapter's pages shrunk and the
+   note the agent before it left (`prompts/agent-brief-series-skim.md`). It letters
+   nothing. It leaves the carry-in for the NEXT chapter (`context/<next chapter>.md`)
+   and proposes names for the glossary, which the runner merges as it does a page
+   agent's. A translation needs what came before, and reading a hundred chapters in
+   full in order would take days; the skim is the cheap sequential part that lets
+   everything else run in parallel. Run it before the run, not during (it refuses
+   beside a live runner), and read what it wrote: a wrong note misleads every agent of
+   its chapter. It stops at the first chapter whose agent leaves no note; chapters
+   already skimmed are not redone. What it does not give: the first chapter has no note
+   unless you write one, and a group in the middle of a chapter still knows nothing of
+   that chapter's earlier pages.
 3. **One short chapter with one agent.** Look at every page of it. This is where you
    find what `series.md` and the glossary still need to say; every rule added now is
    applied two thousand times.
@@ -72,13 +154,19 @@ settles each with a rule.
    registers against the glossary. Re-lettering from a job file is free.
 6. **Review.** `tools/review.py serve RUN_DIR`. The reviewer's time is the one cost that
    does not parallelise: at a minute a page, 2,000 pages is 33 hours, so the order in
-   which pages are shown matters more than anything else on this list.
+   which pages are shown matters more than anything else on this list. When every page
+   cannot be read, `tools/review.py sample RUN --rate 10 --seed 7` marks one page in ten of
+   every chapter, chosen by the seed alone, to be read in full whatever the checks found;
+   `sample RUN` then counts, by chapter and by agent lane, how many sampled pages a person
+   passed and how many had a confirmed defect. It estimates how many pages are bad; it
+   does not find them (`docs/review.md`). `[pack] require = "sampled"` keeps a chapter out
+   of the library until its sampled pages are approved (`docs/library.md`).
 
 ## Parallelism: what actually limits it
 
 - **Model capacity.** Rate limits, or a subscription's allowance, usually set the number
   of agents. A second provider buys parallel slots, not faster pages.
-- **Chapter order.** Only the skim is sequential.
+- **Chapter order.** Only the skim is sequential: one agent at a time.
 - **This machine's memory.** Every page agent runs the mask tools here, and the
   inpainting network is a local model unless a remote restore backend is set. Many
   agents restoring at once can exhaust a laptop's memory within minutes. Send restores
@@ -119,6 +207,7 @@ python tools/pack.py make out/c203 --out "Series v18 c203 - Title.cbz"     # byt
 python tools/pack.py make library/*.cbz --out-dir small --target-mb 10     # each at most 10 MB
 python tools/pack.py make a.cbz --format cb7 --preset lossless             # other container, lossless WebP
 python tools/pack.py info library/*.cbz
+python tools/pack.py verify library/c203.cbz --pages out/c203 --preset lossless   # the archive holds those pages
 python tools/pack.py selftest
 ```
 
@@ -134,10 +223,24 @@ python tools/pack.py selftest
   stored grey by the lossy settings; "lossless" keeps every pixel as it was.
 - An archive is checked after writing (page count, every entry read back) and only then moved into
   place; a damaged page stops it with the page's name.
+- `verify` compares an archive with the finished pages it should hold, in order: count, size and
+  pixels. Every pixel for `original` and `lossless`; for a lossy preset, block averages within 24
+  grey levels of 255 (a wrong, missing, reordered or reworded page fails; a change of a few pixels
+  passes). It exits 1 naming the first page that differs. The runner runs it on every archive.
+- What a reader app is told: `--translator` (readers show it beside each chapter; say there that a
+  machine translated the pages and whether a person reviewed them), `--language`, `--tags`,
+  `--summary`, `--count`, `--web`, `--date`, `--notes`. A tag with no value is left out.
+  `--provenance FILE` stores a JSON record of how the pages were made as `provenance.json`;
+  `--source-type compositeWithTrainedAlgorithmicMedia` writes that IPTC source type into each
+  re-encoded page's XMP (not into pages kept byte for byte by `--preset original`). The runner
+  sets all of these from `[pack]` in `run.toml`: see `docs/library.md`.
 
 ## Not yet run
 
-- The series-bible and skim briefs are designs: neither has been run on a real series,
-  and the skim-then-parallel order has not been measured.
+- The series-bible brief is a design that has not been run on a real series. The skim
+  (`run.py skim`) and the chapter carry-in have been run only with a stand-in agent in
+  the test suite, never on a real chapter: whether a note this short changes what page
+  agents write, whether pages shrunk to 1400 px are enough to follow a chapter, and
+  what a skim costs are all unmeasured, and so is the skim-then-parallel order.
 - How many page agents one machine holds with restoration running locally is known
   only roughly; find it by raising the count and watching memory.

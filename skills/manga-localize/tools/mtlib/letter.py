@@ -1223,6 +1223,7 @@ def cmd_letter(a) -> None:
                          f" Do NOT deliver it this small. A caption or narration BOX: turn the text to run down the box:"
                          f" \"rotate\": -90 with \"shape\": {{\"box\": [{int(cx_ - sh_ / 2)}, {int(cy_ - sw_ / 2)}, {int(cx_ + sh_ / 2)}, {int(cy_ + sw_ / 2)}]}} (the same box on its side)."
                          f" A big hand-drawn SHOUT or cry: it is drawn lettering, so letter it with the image model as you would an effect (`edit`, filling the space the source filled)."
+                         f" A person's NAME or a one-word line: break it ONCE at a syllable boundary with a hyphen, \"lines\": [\"TAKA-\", \"HASHI\"], so that it sets at a readable size, and never squeeze it (\"scale_x\": 1 holds it at full width)."
                          f" Otherwise: a heavier, more condensed face and a forced \"lines\" stack that fills the height.")
         elif rep["status"] == "set" and rep["mode"] == "surface":
             sf_ = rep["surface"]

@@ -52,7 +52,8 @@ put it where `skills/manga-localize/FONTS.md` says; it is picked up ahead of the
 
 ## Python packages (installed, not vendored)
 
-numpy, opencv-python, pillow; optionally torch, spandrel, safetensors, einops, modal. See `pyproject.toml`.
+numpy, opencv-python, pillow; optionally torch, spandrel, safetensors, einops, modal, pyspellchecker (MIT; the
+spelling rule of `mt lint`). See `pyproject.toml`.
 
 ## Not included
 

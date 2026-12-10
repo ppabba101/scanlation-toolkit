@@ -7,7 +7,7 @@ that have not yet been run on a real series.
 ## Job A: write the series files (once, before any page is lettered)
 
 Run folder: `<RUN_FOLDER>` (made by `rig/run.py init`: it holds `run.toml`, an empty
-`glossary.json` and `series.md`). Chapters: `<PAGES_FOLDER>`, one folder of page images
+`glossary.json`, and `series.md` as a list of questions in comments). Chapters: `<PAGES_FOLDER>`, one folder of page images
 per chapter. The tool is `python <skill folder>/tools/mt.py`.
 
 The operator of this run is responsible for having the right to work on these pages.
@@ -22,16 +22,22 @@ folder. You call no model tool: `grid` and `crop` are local.
    English rendering>", "note": "..."}`:
    - `characters`: each with ONE English name; in `note`, the reading it comes from, who
      they are, how they speak (register, dialect, tics; a quirk stays a quirk in
-     English), and how others address them
+     English), and how others address them. For the main cast also fill the cast-sheet
+     fields (`SERIES.md`, "The cast sheet"): `pronoun` (`withheld` when the story hides
+     it), `first_person`, `speech`, `address`, one line each. Leave `voice` out: those
+     are lines the reviewer approves
    - `terms`: places, techniques, organisations, running jokes, each with ONE rendering
    - `signs`: signboards, plaques and banners that recur, with how each is set
    - `effects`: each sound that recurs, with ONE English word; in `note`, what it is the
      sound of and how it is drawn when that is constant. A sound that means the same
      thing is the same word in every chapter
-3. Write `series.md`, the rules every page agent is given: honorifics (kept, dropped or
-   mapped, with an example), name order, how stutters, laughter and trailing off are
-   written, and anything about this series a letterer new to it would get wrong. Short:
-   it is added to every brief.
+3. Write `series.md`, the rules every page agent is given. It holds one question per
+   decision, each inside a comment: answer every one that applies in a line or two
+   under its comment, outside the comment marks (honorifics suffix by suffix with an
+   example, name order, romanisation, address terms, how interjections, laughter,
+   stutters and trailing off are spelled, each dialect speaker's treatment, notes,
+   wordplay, units), then anything else about this series a letterer new to it would
+   get wrong. Short: everything outside the comments is added to every brief.
 4. Write `styles.json` (FONTS.md section 2, template in `prompts/styles.template.json`):
    one style for each KIND of lettering the series uses. One style, one face, one
    weight. Name styles for the voice, not the look.
@@ -45,9 +51,11 @@ chapter, page and box.
 The chapter runner already adds every agent proposal whose source text is new to
 `glossary.json`, and a reviewer's rule locks an entry. What is left for a keeper:
 
-- Skim files (`skim/<chapter>.json`): add their `proposals` to the glossary unless an
-  entry already covers the same source text, and append each `synopsis` to
-  `synopsis.md` under the chapter's heading.
+- The skim's notes (`context/<chapter>.md`, written by `rig/run.py skim`; its glossary
+  proposals are merged by the runner too): read them in chapter order against
+  `synopsis.md`. Each is given to every page agent of its chapter, so a wrong name in
+  one is a wrong name on twenty pages: correct the file itself, and keep it under 150
+  words.
 - Two entries for one thing (the same name proposed twice under different source
   spellings, an effect given two English words): keep the earlier, and list the pages
   that used the other so they can be re-lettered, in your report.

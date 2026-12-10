@@ -40,6 +40,7 @@ image data to the model endpoint the operator configured, and each call costs mo
 | `edit` | a crop of the page round one effect (and a reference crop with `--ref`) | the image model draws the English lettering |
 | `secondread` | the whole page | a model from another family lists the lettering it sees |
 | `readback` | a crop of each finished English effect | the same reader boxes the letters so their order can be judged |
+| `secondread --translation` | the whole source page, each line's Japanese and English, and the glossary entries that occur on the page | the same reader says where the English does not say what the Japanese says |
 
 `restore`, and `balloons` when it restores a toned balloon, run LaMa on this machine
 unless the operator set a remote restore backend; then the crops under the mask go to
@@ -71,27 +72,46 @@ by expanding a variable.
 
 | | command | what it is for |
 |---|---|---|
-| look | `grid`, `crop --box [--mask]`, `sheet a b [c]` | coordinates, zooms with rulers, side-by-sides |
+| look | `grid`, `crop --box [--mask] [--rotate]`, `sheet a b [c]` | coordinates, zooms with rulers (or turned, to read slanted lettering level), side-by-sides |
+| | `tiles SRC FINAL --regions` | every region on numbered sheets, source beside result: the final check, and a reviewer's view |
 | select | `ink --box` | thresholds ink and **numbers the components**; keep/drop by id. `--min-stroke N` keeps brush strokes and drops thin lines; `--tips N` follows frayed stroke tips |
 | | `hollowmask --seed` | a hollow effect (white bodies in a dark outline), one seed point per body |
 | | `flood --seed`, `shape --like PAGE --poly/--rect/--ellipse/--brush` | a balloon interior or black burst; a mask drawn by hand, with `--add/--sub/--intersect/--erode/--dilate` |
 | | `union` | several masks into one |
+| | `probe --at "x,y"` | what is at a page point, before it is used as a seed or a pick: grey level, ink or paper, distance to the nearest stroke, inside which masks; `--out` draws the point on a view |
 | clean | `balloons --regions` | every balloon in one go: finds lettering and interior, paints out, writes masks and `job.json` (BUBBLES.md) |
 | | `restore --mask` | LaMa: erase under the mask, continue the art |
 | | `fill --mask` | flat tone (white balloon paper, a black burst) |
 | | `whiten`, `deyellow` | scan grain in an area meant to be white; an uneven paper cast on a colour story page |
 | | `paint --ops` | hand painting: lines, polygons, clone-stamp, restore-from-source |
-| letter | `sfxdescribe` | measures a source effect and saves a 6x view, for the prompt |
+| letter | `sfxdescribe` | measures a source effect and saves a zoomed view (up to 6x), for the prompt |
 | | `edit` | image-model lettering of one sound effect, composited as whole letter components |
 | | `quad --mask / --pts` | the four corners of lettering that lies on a surface in perspective, for a region's `"quad"` |
 | | `style --mask` | measured size and weight of source lettering |
 | | `capacity --job / --mask` | before the wording is settled: how many characters and lines of English each balloon holds at the dialogue size |
 | | `letter --job` | typeset dialogue from `job.json` |
 | check | `diff a b --allow` | did anything change outside the masks you declared |
-| | `check` | old lettering left behind, art whited out, blank patches where art should continue |
+| | `check [--interiors masks]` | old lettering left behind, art whited out, blank patches where art should continue; with `--interiors`, ink inside a balloon that is not the new lettering |
+| | `lint job.json --page final.png` | faults a rule can name, in the English (punctuation, spacing, forced breaks, dropped figures) and in the set lettering (overlap, on the outline, squeezed, tight lines, uneven sizes) |
 | | `sfxstyle` | does a new effect match the one it replaces: footprint, fill, stroke weight |
 | | `secondread`, `readback` | what another model family sees on the page; whether an English effect reads in English order |
 | | `stylecheck CHAPTER` | which style or face each page of a chapter used, and where pages disagree |
+
+**How large a view is.** A picture you open is not always the size it was written: a
+large image is reduced somewhere before a vision model receives it, and nothing says
+so. So every picture these tools write for looking at (`grid`, `crop`, `sheet`, `tiles`, each
+`--preview`) is fitted to a view budget first, and its rulers, ids and numbers are drawn
+afterwards, at full size. Each command prints what it wrote, for example `view 890x1292
+px at 0.424x the page (1 view px = 2.36 page px)`, and a `REDUCED` line when the budget
+made the picture smaller than you asked for. Read that line. At 0.4x a 20 px character
+is 8 px tall: such a view FINDS things, it does not read or judge them. To read or judge,
+crop a smaller box; the `REDUCED` line says how large a box still shows at the scale you
+asked for. Ruler numbers are page pixels at every scale. The budget is `MT_VIEW_MAX` in
+the environment, or `--view-max` on one command: a longest edge in px (`1568`), a pixel
+count (`1.15mp`), both (`1568,1.15mp`, the default) or `none`. The default is a
+conservative stated limit, not a measurement of your model: `docs/views.md`. Masks,
+plates, lettering layers and pages are never resized, and a heat map stays page size
+because it lines up with the page: look at it through `crop`.
 
 ## The loop
 
@@ -109,6 +129,25 @@ balloon), **leave** (punctuation-only bursts, logos, anything already in Latin l
 with why). Sound effects go under `effects`, each with its `parts` when it is drawn in
 pieces.
 
+Every spoken or thought line may also say whose it is (a chapter run's brief asks for it):
+`speaker` (who says it), `to` (who it is said to; left out for narration and private
+thought) and, when the Japanese sentence leaves its subject out, `subject` (who or what
+the sentence is about: whoever you are making the English subject). Name people as the
+glossary does. Follow the balloon's tail; a tailless or off-panel line is placed by the
+panels either side of it. Where the page does not settle one of the three, write
+`unclear` for it, with the candidates if you have them (`"unclear: the captain or the
+cook"`), instead of a guess. English with the wrong "he" or "you" in it reads just as
+well, so a guess cannot be caught later; an `unclear` becomes a question the human
+reviewer answers (`review.py index`).
+
+Lettering on a slant or on its side is misread when read tilted: `crop --box … --rotate
+DEG` turns the crop so it reads level. DEG is the lettering's own angle,
+counter-clockwise (20 climbs to the right, 90 reads up the page, -90 down it), the same
+number a region's `"rotate"` takes, so the angle that levels the view is the angle to
+set the English at. A turned view has labelled corners, not rulers: read it, then take
+coordinates from the same crop without `--rotate`. Upright characters stacked in a
+column need no turning.
+
 **Lettering or streak?** Compare texture, not shape. Speed lines are thin, ruled and
 clean. A thick mark with the same brush texture as lettering you have already found is
 lettering until you can say what else it is. **One sound is often split into pieces
@@ -125,6 +164,11 @@ Translate from the page: who speaks, what just happened, how loud. Write for the
 space. The English must be correct, natural English in the speaker's voice; a dialect,
 a lisp or a catchphrase stays one. Record source and English for every region in
 `job.json`, including the ones you leave.
+
+A brief from the chapter runner may carry a "Background to this chapter" note: a few
+lines on the pages before yours, so that you know who is on stage and who a "he" or
+"that" points back to. Use it to decide who a line is about. It is not on your pages
+and is never lettered, and where a page plainly shows otherwise the page wins.
 
 **Know the space before you settle the wording.** As soon as the balloon interiors exist
 (`flood`, or `balloons`), `mt capacity <page> --job job.json` (or `--mask
@@ -174,7 +218,11 @@ game's title on a screen) are translated.
    body, closes small outline gaps (`--gap`), reports a leak per body and adds the
    outline. A body that touches the page or box edge is reported as leaked: draw it
    with `shape --poly`. Thick outline ends stick out past the mask: dilate until the
-   tinted preview covers every stroke.
+   tinted preview covers every stroke. A seed or a pick point read off a view can be a
+   few pixels out, and a seed that lands on the outline selects the outline: before a
+   `hollowmask`, a `flood` or an `edit --keep-at`, `probe SRC --at "x,y;x,y" --out
+   views/seeds.png` says for each point whether it is on ink or paper and how far the
+   nearest stroke is, and shows the points on a crop.
 2. **Plate: ONE restore.** Build the masks for every effect and every piece of loose
    text on the page first, `union` them, look at the union tinted over `source.png`
    (`crop --mask`), and only then `restore <page so far> --mask all.png --out
@@ -186,7 +234,9 @@ game's title on a screen) are translated.
    `--reuse`, which is free. `restore` warns when it is patching a plate.
 3. **Describe, then letter, per effect.** `sfxdescribe SRC --glyph <its stroke mask>
    --box <the crop you will send>` prints the effect's size, stroke thickness and fill
-   and saves a 6x view. OPEN the view and answer its questions from the picture. Fill
+   and saves a zoomed view, saying at what scale. OPEN the view and answer its questions
+   from the picture; if it says the view was REDUCED, crop one letter at 6x as it tells
+   you, because fill and edge cannot be judged below that. Fill
    in `prompts/sfx-replace.txt` (worked prompts for each kind of construction:
    `prompts/sfx-examples.md`), then
 
@@ -328,8 +378,15 @@ word at a syllable (HOST- / ESS), since a single long word in a tall narrow ball
 sets the size for the whole balloon; accept smaller type. A word is never broken across
 lines without a hyphen. The tool's own hyphen falls only where both parts can be said
 (BATTLE- / FIELD, never BAT- / TLEFIELD); it works from rules, not a dictionary, so read
-each break it prints and give `"lines"` where you would break the word elsewhere. A person's name or a one-word shout is never hyphenated: set it
-smaller on one line. English is read level: never turn a line sideways to fit a narrow
+each break it prints and give `"lines"` where you would break the word elsewhere.
+
+A person's name or a one-word shout goes on ONE line where it fits there at a readable
+size, unsqueezed. Where one line would be undersized (the typesetter prints UNDERSIZED),
+break it ONCE at a syllable boundary with a hyphen: a four-syllable name in a tall
+narrow balloon is set as two lines, `"lines": ["TAKA-", "HASHI"]`. It is never squeezed
+(`"scale_x": 1` holds it at full width) and never delivered undersized.
+
+English is read level: never turn a line sideways to fit a narrow
 balloon; rotate only what the source itself draws on a slant. `letter` marks type
 under 8 px (at a page about 1170 px high) TOO SMALL. It narrows type to 95% or 90% of
 its width when that is what a line needs, and no further: narrower than that the
@@ -411,8 +468,68 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    dark under a hollow effect. Look at every sizeable blob it lists beside the source
    at 2x: a fragment of old lettering is fixed by
    the one-restore rule; art that carries on, or the outline of your own new effect, is
-   noted in one line of the report.
-3. Zoom every region yourself at 3–4×. Do not judge at 1×.
+   noted in one line of the report. `mt tiles source.png final.png --regions
+   inventory.json --failed work/check.json --out views/failed.png` lays out everything it
+   flagged in one picture, each place outlined in red on the result, including places
+   that lie in no region you listed.
+
+   Add `--interiors masks` to the same command and it also sweeps the inside of every
+   balloon (each `masks/<id>.int.png`) for ink that is neither the balloon's paper nor
+   the new lettering: furigana left beside a column, a small trailing character, a
+   stroke that lay just outside the glyph mask, none of which is under the mask
+   `check` looks under. It prints, balloon by balloon, each mark's box and size and
+   whether it was in the source, and exits 1 when any balloon holds one. It is a list
+   to look at, not a verdict: a sweat drop or heart the artist drew in the balloon, a
+   mark you left as drawn and dark scan grain are listed too. Ink that runs off the
+   edge of the interior, which is most often the mask lying on the balloon's own
+   outline, is printed apart as "on its edge, not counted". Crop each box at 3x
+   beside the source; erase what is left-over lettering (`fill --mask` in a white
+   balloon) and name the rest in one line of the report.
+
+   **Lint, with no model.** `lint job.json --page final.png --json work/lint.json` reads
+   the English in the job file and measures the set lettering. In the text it lists what breaks a lettering convention, each with the region, the
+   line and why: an ellipsis that is not three dots, a dash of the wrong length or two
+   ways of writing a dash on one page, `!?` for `?!`, double spaces and a space before
+   punctuation, THE THE, a quotation mark or bracket with no partner, a forced line
+   that is punctuation alone, a forced break inside a name the glossary lists, and
+   markup or a placeholder left in the text. Lines marked `!` are corrected in
+   `job.json` and re-set with `letter` (free); the tool prints the corrected line where
+   it is not in doubt and never changes the job itself. Lines marked `?` are questions:
+   a figure in the Japanese with none in the English, a line far longer or shorter for
+   its Japanese than the page's others (a dropped clause, an added explanation), a word
+   in no word list. Read each beside its Japanese; if it is right, leave it. Sound
+   effects and drawn text are read for leaked markup only. `--dash double` or `--dash
+   em` states the series' one way of writing a dash; spelling runs only where the
+   optional word list is installed (the tool says when it was skipped). It also reads
+   the interior masks, so run it once before the first `letter`: `interiors-overlap`
+   names two regions whose interiors share more than a tenth of the smaller one, which
+   is one joined balloon masked twice. Each block is centred in its own interior, so
+   the two would be set towards the join; split the masks where the lobes meet.
+
+   With `--page` it also measures where the typesetter's blocks ended up, from
+   `final.png.letter.json`, `work/letters.png` and the interiors under `masks/`:
+   `text-overlap` (two typeset blocks lie on each other), `crosses-outline` (lettering
+   outside its balloon's interior, or within 2 px of its edge at a page 1170 px high),
+   `squeezed` (set narrower than 90% of its width), `tight-leading` (the gap between
+   lines under a quarter of a capital's height), and as questions `size-spread` (the
+   page's dialogue in one face differs by more than 1.5 times, every block listed) and
+   `low-contrast` (lettering with no outline on a ground almost its own colour; it says
+   nothing about lettering over screentone, which you judge by eye). Each prints its
+   numbers and the box to look at. The fix is always in the job: shorter wording, a
+   `text_short`, other breaks, a smaller size, `"fill": "auto"` or a thin outline; never a
+   box behind the text. Sound effects lie over art on purpose and are measured for
+   `squeezed` only. The limits are starting values tried on drawn pages: a finding is
+   something to look at, like a `check` blob. Leave the last run's `work/lint.json` in
+   place: the review tool turns what it still lists into questions for the reviewer.
+3. Look at every region. `mt tiles source.png final.png --regions inventory.json
+   --regions job.json --out views/tiles.png` puts each one on numbered sheets, source
+   beside result, and prints an index: tile number, region id, its box, the area shown
+   and the scale. Open every sheet it names. For each tile: is the Japanese gone, is the
+   English there, in the right place, about the size of what it replaces, spelled as in
+   the job? A region the index lists with no box was not shown: give it a box. A tile
+   is for finding, and it is smaller than a 4x crop: then `crop` at 3–4× every effect,
+   every tile the index marks as shown smaller, any small type, and anything that looked
+   doubtful. Do not judge fine residue or letterforms from a tile, or from any view at 1×.
 4. **Second read of the finished page.** `mt secondread final.png --out
    work/secondread-final.json` lists only non-English lettering still showing. Crop
    every piece it lists at 3x beside the source; a leftover is masked and replaced, and
@@ -429,13 +546,33 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    the first letter at the left end or the top. `not confirmed` is weaker: the reader
    misreads small letters, so spell that effect back yourself from a 2x crop.
 6. **The first pass is never the finished page.** Before reporting, look at the whole
-   page at 1× beside the source, then each panel row at 2×, and write down what a
+   page beside the source (`sheet`: it prints the scale it could give; two whole
+   scans in one picture are usually well under 1×, so this look is for layout), then each
+   panel row at 2× (`sheet --box`), and write down what a
    reader would see: leftover Japanese, ghosts of erased text, mush, tiny text, text
    touching an effect, see-through letters, repeats that do not match, misspellings.
    Fix, look again, and stop only when the list is empty or what is left is beyond
    the tools; then say exactly what is left and where.
 
-If you give the page to other readers (subagents), give them pre-cut tiles, tell them
+**Checking the translation (only when the operator or the brief asks for it).** `mt
+secondread source.png --translation --inventory inventory.json --out
+work/translation-check.json` shows the source page to the reader with each line's
+Japanese and English (the English from `job.json` where the two files differ), who
+speaks to whom where the inventory says (`speaker`, `to`, `subject`), and the glossary
+entries that occur on the page. The reader may answer only with findings from a closed
+list: `polarity` (a negation or a question flipped), `speaker` (attributed or addressed
+to the wrong person), `pronoun` (wrong person or gender for a subject the Japanese
+leaves out), `dropped`, `added`, `name` (not as the glossary has it), `number`. It
+never writes English; anything else it says is dropped and counted. It is one paid call
+a page, and only worth making when the reader (`MT_READ_MODEL`) is from a different
+model family than you. It has not been run on a real page and its false-alarm rate is
+unknown: a finding is a question for the reviewer (`review.py index` files it as a
+proposed note), so do not reword a line on its word alone and do not run it again to
+clear a finding. A reply that does not parse is an error, not a clean page; `--reuse`
+reads the saved reply again for free.
+
+If you give the page to other readers (subagents), give them pre-cut tiles (the sheets
+from `mt tiles`, or crops), tell them
 to use only their file-reading tool, and never tell a reader what you think the page
 says. Report what you checked and what you did not; a page with a known flaw is
 delivered with the flaw named.

@@ -4,12 +4,15 @@
 All coordinates are source-page pixels. Boxes are x0,y0,x1,y1. Point lists are
 "x,y;x,y;...". Masks are page-size PNGs, white = selected.
 
-  look      grid, crop, sheet
-  select    ink, flood, hollowmask, shape, union
+  look      grid, crop, sheet, tiles (every region, source beside result)
+  select    ink, flood, hollowmask, shape, union, probe (what is at a point, before it is used as a seed)
   clean     balloons, fill, whiten, deyellow, restore (LaMa), inpaint, paint, edit (image model)
   letter    letter, style, sfxdescribe, quad (lettering on a surface in perspective)
-  check     diff, check, stylecheck, sfxstyle, secondread and readback (a vision model)
+  check     diff, check, lint, stylecheck, sfxstyle, secondread and readback (a vision model)
   setup     doctor (what is installed and reachable; no paid call)
+
+Pictures written for looking at (grid, crop, sheet, tiles, probe, every --preview) are fitted to a view budget, MT_VIEW_MAX or
+--view-max, default 1568,1.15mp (longest edge in px, megapixels), and each prints its size and scale: mtlib/budget.py.
 
 Needs: Python 3.11+, pillow, numpy, opencv-python-headless, fonttools. `restore` needs torch or a restore
 backend (MT_RESTORE_BACKEND). `edit`, `secondread` and `readback` make paid calls to an OpenAI-compatible
@@ -21,10 +24,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from mtlib import balloons, capacity, doctor, erase, lama, letter, masks, model, read, style, surface, verify, view  # noqa: E402
+from mtlib import balloons, budget, capacity, doctor, erase, lama, letter, lint, masks, model, probe, read, style, surface, tiles, verify, view  # noqa: E402
+from mtlib import judge  # noqa: E402
 
 
 def main() -> None:
+    from mtlib import runline                                       # in a chapter run, each command ends with one line: time used of
+    runline.begin(sys.argv[1:])                                     # the limit, paid calls of the cap. Run by hand it does nothing
     p = argparse.ArgumentParser(prog="mt", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -34,8 +40,13 @@ def main() -> None:
     s.add_argument("--boxes", help="inventory.json / regions.json / job.json: draw every box on the page with its id")
     s.set_defaults(fn=view.cmd_grid)
 
-    s = sub.add_parser("crop", help="zoomed crop with page-coordinate rulers; optional mask tint")
+    s = sub.add_parser("crop", help="zoomed crop with page-coordinate rulers; optional mask tint; --rotate to read slanted or sideways lettering level",
+                       epilog="Example: mt crop source.png --box 300,410,520,640 --rotate 20 --out views/aside.png   (an aside that climbs 20 degrees to the right, shown level)")
     s.add_argument("image"); s.add_argument("--box", required=True)
+    s.add_argument("--rotate", type=float, default=0, metavar="DEG",
+                   help="the lettering's own angle, counter-clockwise as a region's \"rotate\" (20 = climbs to the right, 90 = reads up the page, "
+                        "-90 or 270 = reads down the page): the crop is turned back by it so the lettering reads level. The box stays in page "
+                        "pixels; a turned view has labelled corners instead of rulers")
     s.add_argument("--scale", type=float, default=None, help="default: fit ~900px")
     s.add_argument("--tick", type=int, default=None); s.add_argument("--lines", action="store_true")
     s.add_argument("--mask", action="append", help="tint this mask (repeatable)")
@@ -46,6 +57,34 @@ def main() -> None:
     s.add_argument("images", nargs="+"); s.add_argument("--box"); s.add_argument("--scale", type=float, default=1.0)
     s.add_argument("--tick", type=int, default=None); s.add_argument("--out", required=True)
     s.set_defaults(fn=view.cmd_sheet)
+
+    s = sub.add_parser("tiles", help="every region on numbered sheets, source beside result: the final check, and a reviewer's view",
+                       description=tiles.__doc__ + "\nExample:\n  mt tiles source.png final.png --regions inventory.json --out views/tiles.png\n"
+                                   "  mt tiles source.png final.png --regions inventory.json --failed work/check.json --out views/failed.png",
+                       formatter_class=argparse.RawDescriptionHelpFormatter)
+    s.add_argument("source", help="the source page"); s.add_argument("final", help="the finished page, at the page's own size")
+    s.add_argument("--regions", action="append", required=True,
+                   help="inventory.json, regions.json or job.json (repeatable): every entry with an id and a box, or a job region's shape")
+    s.add_argument("--only", help="lay out only these region ids, comma-separated: b3,s1")
+    s.add_argument("--failed", help="lay out only what this JSON flags: the file from `mt check --json` (or `mt diff --json`). "
+                                    "Regions touching a flagged place are shown with it outlined in red; a flagged place in no region gets a tile of its own")
+    s.add_argument("--pad", type=float, default=0.3, help="how far past a region's box its tile reaches, as a share of the box's mean side (the English may overhang the Japanese)")
+    s.add_argument("--tile", type=int, default=250, help="longest side of one crop on the sheet, in sheet px; smaller = more tiles a sheet")
+    s.add_argument("--zoom", type=float, default=2.0, help="enlargement of a region on a page 1170 px high; proportionally less on a larger scan")
+    s.add_argument("--out", required=True, help="the first sheet; further sheets are written beside it as NAME-2.png, NAME-3.png")
+    s.add_argument("--json", help="also save the index: tile number, id, box, area shown, scale, sheet, and where the two crops sit on the sheet")
+    s.set_defaults(fn=tiles.cmd_tiles)
+
+    s = sub.add_parser("probe", help="what is at a page point (grey level, ink or paper, nearest stroke, inside which masks), and the point drawn on a view",
+                       description=probe.__doc__ + "\nExample:\n  mt probe source.png --at \"412,655;470,662\" --mask masks/b3.int.png --out views/seeds.png",
+                       formatter_class=argparse.RawDescriptionHelpFormatter)
+    s.add_argument("image"); s.add_argument("--at", required=True, help='page point(s): "x,y" or "x,y;x,y;..."')
+    s.add_argument("--mask", action="append", help="say whether each point is inside this mask, and how far from it if not (repeatable)")
+    s.add_argument("--dark", type=int, default=128, help="a pixel darker than this (0-255) counts as ink")
+    s.add_argument("--radius", type=int, default=60, help="how far round the point(s) the view reaches, in page px")
+    s.add_argument("--out", help="write a ruler crop with each point drawn as a numbered cross-hair (masks tinted)")
+    s.add_argument("--json", help="also save the numbers")
+    s.set_defaults(fn=probe.cmd_probe)
 
     s = sub.add_parser("ink", help="numbered ink components inside a box -> mask")
     s.add_argument("image"); s.add_argument("--box", required=True)
@@ -240,13 +279,19 @@ def main() -> None:
     s.add_argument("--json")
     s.set_defaults(fn=verify.cmd_sfxstyle)
 
-    s = sub.add_parser("secondread", help="a second reader from another model family lists the page's lettering; compared with your inventory")
+    s = sub.add_parser("secondread", help="a second reader from another model family lists the page's lettering; compared with your inventory. "
+                       "With --translation it checks the English against the Japanese instead",
+                       epilog=judge.HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     s.add_argument("image"); s.add_argument("--out", required=True, help="JSON of what the second reader found")
     s.add_argument("--inventory", action="append", help="your inventory.json / job.json / regions.json: pieces it does not cover are printed")
     s.add_argument("--model", default=os.environ.get("MT_READ_MODEL", "gpt-6.1-sol"))
     s.add_argument("--scale", type=float, default=1.6); s.add_argument("--min-overlap", type=float, default=0.15)
     s.add_argument("--timeout", type=int, default=300)
-    s.set_defaults(fn=read.cmd_secondread)
+    s.add_argument("--translation", action="store_true", help="check the translation: the reader is shown the SOURCE page and each line's Japanese and "
+                   "English from --inventory, and may report only " + ", ".join(judge.CATEGORIES) + " (a paid call; see below)")
+    s.add_argument("--glossary", help="--translation: the series glossary (default: glossary.json beside the inventory or one folder up)")
+    s.add_argument("--reuse", action="store_true", help="--translation: read the saved reply again instead of calling the model (free)")
+    s.set_defaults(fn=lambda a: judge.cmd_translation(a) if a.translation else read.cmd_secondread(a))
 
     s = sub.add_parser("readback", help="does each finished English effect read in English order: the second reader boxes its letters, the order is judged by position")
     s.add_argument("image", help="the finished page"); s.add_argument("--out", required=True, help="JSON of what was read and the verdicts")
@@ -278,15 +323,53 @@ def main() -> None:
     s.add_argument("--heat"); s.add_argument("--json")
     s.set_defaults(fn=verify.cmd_diff)
 
-    s = sub.add_parser("check", help="numeric check for the classic failures: old lettering left behind, art whited out")
+    s = sub.add_parser("check", help="numeric check for the classic failures: old lettering left behind, art whited out",
+                       epilog="example:  mt check --source source.png --final final.png --glyph masks/all.text.png --letters work/letters.png "
+                              "--interiors masks --json work/check.json   (--interiors lists, balloon by balloon, ink that is not the new lettering: "
+                              "a list to look at, not a verdict)")
     s.add_argument("--source", required=True); s.add_argument("--final", required=True)
     s.add_argument("--glyph", action="append", required=True, help="mask(s) of the source lettering that was removed")
     s.add_argument("--letters", action="append", help="mask(s) or RGBA layer(s) of the new lettering")
     s.add_argument("--max-residue", type=int, default=150); s.add_argument("--max-lost", type=int, default=150)
     s.add_argument("--max-blob", type=int, default=15, help="any single leftover or whited-out blob this big fails the page")
     s.add_argument("--min-continuity", type=float, default=0.45, help="restored-ink / surrounding-ink ratio below which a region counts as blank")
+    s.add_argument("--interiors", action="append", help="also sweep each balloon interior on the finished page for ink that is not the new lettering "
+                                                        "(left-over furigana, a stroke outside the glyph mask): a folder of <id>.int.png (masks/), or mask files; repeatable. "
+                                                        "Scan grain and small drawings inside a balloon are listed too: it prints sizes and boxes to look at, not a verdict")
+    s.add_argument("--min-interior", type=int, default=6, help="--interiors: a mark smaller than this many pixels is not listed")
     s.add_argument("--heat"); s.add_argument("--json")
     s.set_defaults(fn=verify.cmd_check)
+
+    # Every command that writes a picture for looking at fits it to one budget (mtlib/budget.py) and says what it wrote.
+    for name in ("grid", "crop", "sheet", "ink", "flood", "hollowmask", "shape", "balloons", "edit", "quad", "sfxdescribe", "diff", "tiles", "probe"):
+        sub.choices[name].add_argument(
+            "--view-max", metavar="BUDGET",
+            help=f"largest view this command may write: {budget.FORMS}. Default: {budget.ENV} in the environment, else "
+                 f"{budget.DEFAULT}. Views are fitted to it before rulers and labels are drawn. Example: --view-max 2576,3.7mp")
+
+    s = sub.add_parser("lint", help="faults in the page's English that need no model to name: punctuation, spacing, breaks, figures",
+                       formatter_class=argparse.RawDescriptionHelpFormatter,
+                       description="Reads the English in a page's job file and lists what breaks a lettering convention (!) and what\n"
+                                   "only deserves a look (?). It changes nothing: correct job.json and run `letter` again.\n"
+                                   "Sound effects and drawn text are read for leaked markup only.\n\n"
+                                   "With --page it also measures the finished lettering from the typesetter's report and the page.\n\n"
+                                   "example:  mt lint job.json --page final.png --json work/lint.json\n\nrules for the text:\n"
+                                   + "\n".join(f"  {k:<19} {v}" for k, v in lint.RULES.items())
+                                   + "\nrules for the finished lettering (--page):\n"
+                                   + "\n".join(f"  {k:<19} {v}" for k, v in lint.LAYOUT_RULES.items()),
+                       epilog="Exit status 1 when a line marked ! was found; questions alone leave it 0.")
+    s.add_argument("job", help="the page's job.json")
+    s.add_argument("--inventory", help="inventory.json: says which regions are effects or drawn text, and gives the Japanese where the job has none (default: the one beside the job)")
+    s.add_argument("--glossary", help="the series glossary: its names are not broken across lines, its words are not spelling mistakes (default: glossary.json beside the job or one folder up)")
+    s.add_argument("--dash", choices=["double", "em"], help="how this series writes a dash: two hyphens, or the dash character. Without it only a wrong length and a page that mixes the two are reported")
+    s.add_argument("--words", action="append", help="a word list for the spelling rule, one word a line (repeatable); default: pyspellchecker when it is installed")
+    s.add_argument("--no-spell", action="store_true", help="do not run the spelling rule")
+    s.add_argument("--page", help="the finished page: also measure the set lettering (blocks that overlap, lettering on its balloon's outline, squeezed type, tight lines, sizes that differ)")
+    s.add_argument("--letter", help="the typesetter's report for that page (default: PAGE.letter.json)")
+    s.add_argument("--layer", help="the lettering layer `letter --layer-out` wrote (default: work/letters.png beside the job)")
+    s.add_argument("--masks", help="folder of balloon interiors, <region id>.int.png (default: masks/ beside the job)")
+    s.add_argument("--json", help="write the findings here (work/lint.json is where the review tool looks)")
+    s.set_defaults(fn=lint.cmd_lint)
 
     a = p.parse_args()
     if a.cmd == "letter" and not a.dry_run and not a.out:

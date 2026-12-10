@@ -68,7 +68,8 @@ scope: leave them as they are. Run the tools from the page folder.
    beside it, which is not one and can be deleted.
 
 4. **Check.** `mt sheet source.png final.png --scale 0.8 --out views/check.png` and
-   look. Then open `views/balloons.png` (red = what was painted out, magenta = the
+   look; `mt tiles source.png final.png --regions job.json --out views/tiles.png` shows
+   every balloon larger, source beside result, on numbered sheets. Then open `views/balloons.png` (red = what was painted out, magenta = the
    balloon found) only for flagged rows. Fixes:
    - text left behind at a balloon edge: tighten that box to the text, add `"cut": true`;
    - an outline painted red: the box takes in outline, tighten it;
@@ -83,8 +84,24 @@ scope: leave them as they are. Run the tools from the page folder.
      that needs more than that does not fit. The report line says which
      wording was used and why. `letter` marks anything under 8 px (at a page about
      1170 px high) TOO SMALL: those must be shortened, they are unreadable in print.
-     A word is never broken across lines without a hyphen; a person's name or a
-     one-word shout is never hyphenated, it is set smaller on one line;
+     A word is never broken across lines without a hyphen.
+     A person's name or a one-word shout goes on ONE line where it fits there at a
+     readable size, unsqueezed. Where one line would be undersized (the typesetter
+     prints UNDERSIZED), break it ONCE at a syllable boundary with a hyphen: a
+     four-syllable name in a tall narrow balloon is set as two lines, `"lines":
+     ["TAKA-", "HASHI"]`. It is never squeezed (`"scale_x": 1` holds it at full width)
+     and never delivered undersized.
+   - a `JOINED BALLOON` line under the table: two balloons drawn touching, open where
+     they meet, are one piece of paper, and each region's interior ran into the other
+     lobe. The tool cut the shape at its neck, gave each region its own lobe and marked
+     them `"joined_with"` in `job.json`. Look at the cut in `views/balloons.png` (a
+     magenta line across the neck). The typesetter sizes each lobe by itself: when two
+     lobes carrying parallel lines come out at different sizes, give the larger one a
+     `"max_size"` equal to the smaller one's size and re-run. (Tried on drawn test
+     pages only.)
+   - "in ONE balloon with …, no neck between them": the list gave one balloon two
+     regions. Make it one region holding the whole line; if the balloon really does
+     hold two separate lines, leave it, each has the part nearest its own lettering;
    - "ground is toned or drawn": the tool has already erased that balloon with LaMa
      instead of a flat fill. Look at it; do not restore it again (SKILL.md, one restore).
    Edit `regions.json` and re-run step 3. Each run starts again from source.png.

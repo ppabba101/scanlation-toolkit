@@ -2,10 +2,16 @@
 """Chapter runner: keeps a fixed number of page agents busy over a folder of chapters, files what they finish,
 and stops by itself. No model watches it.
 
-  run.py init RUN_DIR --pages DIR    make a run folder: run.toml to fill in, an empty glossary, a series notes file
+  run.py init RUN_DIR --pages DIR    make a run folder: run.toml to fill in, an empty glossary, series.md to answer
   run.py run [RUN_DIR] [--lane NAME] work through the queue; safe to stop and start again (state is in queue.json).
                                      --lane: with that [lanes.NAME] agent, stopping by its allowance (see schedule.py)
   run.py status [RUN_DIR]            what is done, running, failed; pace; pages flagged for a look
+  run.py skim [RUN_DIR]              before a run: one agent per chapter, in order, writes the next chapter's
+                                     background note (context/<chapter>.md, given to every group of it); context.py
+  run.py status RUN_DIR --json       the same as JSON; --html writes RUN_DIR/status.html, one static page to open in a
+                                     browser. A working runner rewrites status.json and status.html on every pass
+  run.py cost [RUN_DIR]              tokens each group's agent used, by group, chapter and lane; money only if the
+                                     run folder has your own prices.toml (docs/operations.md). e.g. run.py cost runs/my-series
   run.py requeue [RUN_DIR] ID...     put groups back in the queue (a failed group, or one to be done again)
   touch RUN_DIR/PAUSE                no new group is started; the running ones finish; remove the file to carry on
 
@@ -17,7 +23,9 @@ them for the review tool.
 
 New groups stop being started when: a PAUSE file exists; free disk falls under `min_free_gb`; the `[stop]` command
 says so (an allowance or budget check of your own); five groups in a row end within five minutes with no page; or
-the queue is empty. The run ends once nothing is running.
+the queue is empty. The run ends once nothing is running. A group whose agent has written nothing for
+`idle_minutes` is reported, and stopped if `idle_stop` is set; `[notify] heartbeat` lets a monitor elsewhere notice
+that the runner itself has stopped (docs/operations.md).
 """
 from __future__ import annotations
 
@@ -38,20 +46,30 @@ import tomllib
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 IMAGES = (".png", ".jpg", ".jpeg", ".webp")
+sys.path.insert(0, HERE)
+import ledger  # noqa: E402  (rig/ledger.py: what the agents' own output says they used)
+import watch  # noqa: E402  (rig/watch.py: when an agent last wrote anything; the heartbeat)
+import statuspage  # noqa: E402  (rig/statuspage.py: status.json and status.html)
 GLOSSARY_KEYS = ("characters", "terms", "signs", "effects")
 DEFAULTS = {
     "pages": {"dir": "", "only": [], "rights_confirmed": False},
     "run": {"group_pages": 4, "workers": 2, "max_minutes": 150, "min_free_gb": 6.0, "keep_for_review": True,
-            "poll_seconds": 30, "python": "", "max_paid_calls": 0},
+            "poll_seconds": 30, "python": "", "max_paid_calls": 0, "translation_check": 0},
     "agent": {"command": "", "name": ""},
     "series": {"mode": "full", "glossary": "glossary.json", "styles": "styles.json", "notes": "series.md", "brief": "",
                "skill": ""},
     "restore": {"backend": "local", "local_slots": 0, "local_max_px": 0},
     "stop": {"command": "", "every_seconds": 300},
-    "pack": {"preset": "", "format": "cbz", "series": ""},
+    "pack": {"preset": "", "format": "cbz", "series": "", "layout": "series", "cover": "", "translator": "machine translation",
+             "language": "en", "tags": ["machine translated"], "summary": "", "web": "", "count": 0, "date": "finished", "notes": "",
+             "rights": "", "require": "none"},
     "notify": {"command": ""},
     "schedule": {"stop_at": 95.0, "margin": 1.25, "min_hours_left": 0.75, "end_before_reset_minutes": 45},
+    "context": {"max_words": 150, "skim_command": "", "skim_height": 1400},
 }
+# Run operations (docs/operations.md). Kept apart from the table above so each setting is added in one place.
+DEFAULTS["run"].update(max_usd=0.0, idle_minutes=0.0, idle_stop=False)
+DEFAULTS["notify"].update(heartbeat="", digest_hours=0.0)
 LANE = {"agent": "", "name": "", "usage": "", "rate": 5.0, "workers": 0, "max_window_hours": 16.0, "stop_at": 0.0}
 MODES = {
     "full": ("FULL MODE: every balloon, caption, loose line, aside and story-carrying sign is translated and lettered, AND "
@@ -78,6 +96,15 @@ min_free_gb = 6            # no new group is started with less free disk than th
 keep_for_review = true     # keep each page's cleaned plate and raw image replies so a reviewer's fix is free
 max_paid_calls = 0         # stop starting groups once this run's agents have made this many image-model and
                            # reader calls (they cost money); 0 = no cap. Agent tokens are not counted here.
+translation_check = 0      # 0 = off. N = on every Nth page of a chapter (1 = every page) a second model, which should be
+                           # from another family than the page agent, is asked whether the English says what the
+                           # Japanese says: one paid reader call a page, findings go to the reviewer. See docs/review.md
+max_usd = 0                # stop starting groups once this run's agents have used this much money in tokens, by
+                           # the prices YOU put in prices.toml in this folder; 0 = no cap, and with no price file
+                           # it is not enforced. `run.py cost` shows the tokens either way. See docs/operations.md
+idle_minutes = 0           # report a group whose agent has written nothing (no line of output, no file changed in
+                           # its folder) for this long; 0 = off. Read docs/operations.md before choosing a figure
+idle_stop = false          # true = also stop such a group and file it as failed, instead of only reporting it
 
 [agent]
 # Started in the group folder, where brief.txt is the whole task. Any agent CLI that takes a prompt and can run
@@ -90,6 +117,12 @@ mode = "full"              # "full" = dialogue and sound effects; "dialogue" = s
 glossary = "glossary.json" # names, terms, signs and effects every agent must follow; grows from agents' proposals
 styles = "styles.json"     # optional style sheet shared by every group; left out if the file does not exist
 notes = "series.md"        # optional: rules particular to this series, added to every brief
+
+[context]
+max_words = 150            # context/<chapter>.md, when you or `run.py skim` wrote one, is given to every group of
+                           # that chapter as background; only its first max_words words are, and the log says so
+skim_command = ""          # the agent `run.py skim` starts, one per chapter in order; empty = the [agent] command
+skim_height = 1400         # the skim agent gets the pages shrunk to this height in pixels
 
 [restore]
 backend = "local"          # where art is restored: "local", "http" (a GPU box running restore_server.py), "modal",
@@ -108,10 +141,23 @@ command = ""               # optional: run every few minutes; a non-zero exit st
 # workers = 8
 
 [pack]
-preset = ""                # e.g. "lossless": pack each finished chapter into library/<chapter>.cbz; empty = off
+preset = ""                # e.g. "lossless": pack each finished chapter into a reader archive under library/; empty = off
+series = ""                # the series title as a reader app should show it. With it, archives go to
+                           # library/<series>/<chapter>.cbz with a cover.jpg; without it, to library/<chapter>.cbz
+translator = "machine translation"   # shown by reader apps beside every chapter; the runner adds whether a person
+                           # reviewed the pages. Change the words if a person translated; "" leaves the tag out
+tags = ["machine translated"]        # reader apps can filter on these
+rights = ""                # one sentence of your own on your right to these pages; kept in each archive's record of
+                           # how it was made. More settings (language, summary, count, cover...): docs/library.md
+require = "none"           # "sampled": pack a chapter only once a person has approved every page of its review sample
+                           # (`review.py sample`); "approved": only once every page is approved; "none": when it is done
 
 [notify]
 command = ""               # optional: run when the run ends or pauses itself, with the message in $RIG_MESSAGE
+heartbeat = ""             # optional: a URL fetched, or a command run, on every pass of the runner, so that a
+                           # monitor outside this machine notices when it stops coming (runner killed, machine
+                           # asleep). A URL is fetched as given; nothing about the run is sent with it
+digest_hours = 0           # optional: every this many hours, one line of progress through the command above
 '''
 
 
@@ -185,6 +231,8 @@ class Run:
             sys.exit("run.toml has settings this runner does not know: " + ", ".join(unknown))
         if int(self.cfg["run"]["group_pages"]) < 1 or int(self.cfg["run"]["workers"]) < 1:
             sys.exit("[run] group_pages and workers must be at least 1")
+        if not isinstance(self.cfg["run"]["translation_check"], int) or self.cfg["run"]["translation_check"] < 0:
+            sys.exit("[run] translation_check must be 0 (off) or a whole number N: every Nth page of a chapter is checked")
         self.lane = lane
         if lane:
             if lane not in self.lanes:
@@ -201,6 +249,10 @@ class Run:
         self._stop = {"at": 0.0, "why": None}
         self._lock = None
         self._pack_failed = set()
+        self._said = {}                                             # things said once a run, not every pass
+        self.now = time.time                                        # the clock of the idle watchdog and the digest (tests set it)
+        self._pass_at = self._digest_at = None
+        self._awake = 0.0                                           # when the runner last came back from not running
 
     # ---- small things
     def path(self, p):
@@ -289,14 +341,19 @@ class Run:
             sys.exit(f'[series] mode must be one of {", ".join(MODES)}')
         mode, body = MODES[s["mode"]]
         body = self.path(s["brief"]) if s["brief"] else os.path.join(self.skill, "prompts", body)
+        import context
         notes = ""
         if s["notes"] and os.path.exists(self.path(s["notes"])):
             with open(self.path(s["notes"])) as f:
-                text = f.read().strip()
+                text = context.plain(f.read())                      # without its comments: the unanswered questions of the template
             if text:
                 notes = "\nRules particular to this series (they outrank the general brief where the two differ):\n" + text + "\n"
+        notes += context.block(self, g["chapter"])                  # what came before this chapter, when a file says
         with open(os.path.join(HERE, "brief-head.txt")) as f:
             head = f.read()
+        every = int(self.cfg["run"]["translation_check"])               # 0 = off; N = every Nth page of the chapter
+        check = [os.path.basename(d) for i, d in enumerate(folders, g["first"]) if every and i % every == 0]
+        head = re.sub(r"(?m)^\[translation_check\] (.*\n)", r"\1" if check else "", head)   # that line only when switched on
         with open(body) as f:
             body = f.read()
         for mark, text in (("<PAGE_FOLDERS>", ", ".join(folders)), ("<PAGE_FOLDER>", "each page folder listed above"),
@@ -304,7 +361,7 @@ class Run:
             body = body.replace(f"`{mark}`", text).replace(mark, text)
         head = head.format(n=len(folders), g=self.gdir(g), folders=", ".join(folders), first=g["first"], last=g["last"], total=g["total"],
                            chapter=g["chapter"], skill=self.skill, w=w, h=h, k=k, minsize=int(round(8 * k)), gscale=round(min(1.0, 1400.0 / h), 2),
-                           gstep=int(round(100 * k / 50.0)) * 50 or 100, mode=mode, series="@@SERIES@@", odd="@@ODD@@")
+                           gstep=int(round(100 * k / 50.0)) * 50 or 100, mode=mode, series="@@SERIES@@", odd="@@ODD@@", check_pages=", ".join(check))
         odd = (" NOT EVERY PAGE IS THAT SIZE: " + "; ".join(odd) + ". A wide page may be a double-page spread: letter it as one image.") if odd else ""
         return head.replace("@@SERIES@@", notes).replace("@@ODD@@", odd) + body
 
@@ -324,7 +381,7 @@ class Run:
                     ImageOps.exif_transpose(im).convert("RGB").save(dst)    # a scan saved turned, with the turn only in its metadata
             launcher = os.path.join(d, "mt")
             with open(launcher, "w") as f:
-                f.write("#!/bin/sh\nexport MT_USAGE_LOG=" + shlex.quote(os.path.join(gd, "image-calls.jsonl")) + "\nexec "
+                f.write("#!/bin/sh\nexport MT_USAGE_LOG=" + shlex.quote(os.path.join(gd, "image-calls.jsonl")) + self.budget_exports(g) + "\nexec "
                         + shlex.quote(self.python) + " " + shlex.quote(os.path.join(self.skill, "tools", "mt.py")) + ' "$@"\n')
             os.chmod(launcher, 0o755)
             folders.append(d)
@@ -413,11 +470,38 @@ class Run:
         if isinstance(ck, dict) and (ck.get("largest_blob_px") or 0) > 150:
             flags.append({"kind": "japanese-left", "by": "check", "say": f"largest leftover {ck.get('largest_blob_px')} px"})
         lt = load(os.path.join(d, "final.png.letter.json"), None)
+        num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None    # noqa: E731
         for r in (lt or {}).get("regions", []) if isinstance(lt, dict) else []:
             if r.get("status") == "overflow":
                 flags.append({"kind": "size", "by": "letter", "region": r.get("id"), "say": "did not fit at its smallest size"})
             if r.get("perspective_note"):
                 flags.append({"kind": "placement", "by": "letter", "region": r.get("id"), "say": "sign set flat on a tilted surface"})
+            # Two things the typesetter prints a warning about and an agent can still deliver: a line far smaller
+            # than the lettering it replaces, and one squeezed in width. The report holds what the first is worked
+            # out from (the typesetter's own UNDERSIZED test, repeated here) and names the second in its "like" text;
+            # a field that states either outright is believed first.
+            if r.get("status") != "set":
+                continue
+            size, glyph, wh = num(r.get("size")), num(r.get("src_glyph")), r.get("shape_wh")
+            sw, sh = (num(wh[0]) or 0, num(wh[1]) or 0) if isinstance(wh, (list, tuple)) and len(wh) == 2 else (0, 0)
+            small = r.get("undersized")
+            if small is None:
+                small = bool(size and glyph and not r.get("rotated")
+                             and (size < 0.5 * glyph or (sh > 2.2 * sw and size < 0.65 * glyph)))
+            sx = next((v for v in (num(r.get(k)) for k in ("squeeze", "sx", "scale_x")) if v), None)
+            if sx is None:
+                m = re.search(r"condensed to (\d+(?:\.\d+)?)% width", str(r.get("like") or ""))
+                sx = float(m.group(1)) if m else None
+            if sx is not None and sx > 1.5:                         # given as a percentage
+                sx /= 100
+            said = []
+            if small:
+                said.append(f"set at {size:g} px where the source lettering was about {glyph:.0f} px (UNDERSIZED)" if size and glyph
+                            else "marked UNDERSIZED by the typesetter")
+            if sx is not None and sx < 0.90:
+                said.append(f"squeezed to {sx:.0%} of its width")
+            if said:
+                flags.append({"kind": "size", "by": "letter", "region": r.get("id"), "say": " and ".join(said)})
         rb = load(os.path.join(d, "work", "readback.json"), None)
         for e in (rb or {}).get("effects", []) if isinstance(rb, dict) else []:
             if e.get("verdict") == "OUT OF ORDER":
@@ -490,6 +574,8 @@ class Run:
                 g["paid_calls"] = sum(1 for line in f if line.strip())
         except OSError:
             g["paid_calls"] = 0
+        g["usage"] = ledger.read_group(gd)                          # tokens, from whatever the agent's tool wrote; "unknown" if nothing
+        g.pop("idle_minutes", None)
         g.update(status="failed" if missing else "done", missing=missing, new_glossary=new, flags=flagged)
         if entries:
             mp = os.path.join(self.root, "review", "pages.json")
@@ -504,7 +590,9 @@ class Run:
 
     def merge_glossary(self, gd, gid):
         """Agents' proposals join the series glossary. An entry that exists (whoever wrote it) is never replaced, a
-        rendering the reviewer has ruled out is never taken, and an agent cannot mark its own entry as the reviewer's."""
+        rendering the reviewer has ruled out is never taken, and an agent cannot mark its own entry as the reviewer's.
+        A character's entry that is not locked may gain the cast-sheet fields it lacks (cast.py)."""
+        import cast
         gp = self.path(self.cfg["series"]["glossary"])
         prop = load(os.path.join(gd, "proposals.json"), None)
         if not isinstance(prop, dict):
@@ -521,9 +609,13 @@ class Run:
                 have = {key(x) for x in rows if isinstance(x, dict)}
                 ruled_out = {str(w).lower() for x in rows if isinstance(x, dict) and x.get("locked") for w in x.get("was") or []}
                 for x in prop.get(k) if isinstance(prop.get(k), list) else []:
-                    if not isinstance(x, dict) or key(x) in have or str(x.get("en") or "").lower() in ruled_out:
+                    if not isinstance(x, dict) or str(x.get("en") or "").lower() in ruled_out:
                         continue
-                    rows.append({**{f: v for f, v in x.items() if f not in ("locked", "by", "was")}, "from": gid})
+                    if key(x) in have:
+                        if k == "characters":
+                            new += cast.fill(next(r for r in rows if isinstance(r, dict) and key(r) == key(x)), x, gid, self.say)
+                        continue
+                    rows.append({**{f: v for f, v in x.items() if f not in ("locked", "by", "was") + cast.REVIEWER}, "from": gid})
                     have.add(key(x))
                     new += 1
             if new:
@@ -549,36 +641,10 @@ class Run:
                 dump(sheet, sp)
 
     def pack(self, q):
-        """Pack every chapter whose groups are all done and that has no archive yet."""
-        preset = self.cfg["pack"]["preset"]
-        if not preset:
-            return
-        packed = load(os.path.join(self.root, "packed.json"), {})
-        titles = load(os.path.join(self.root, "titles.json"), {})
-        for ch in sorted({g["chapter"] for g in q}, key=nat):
-            gs = [g for g in q if g["chapter"] == ch]
-            stamp = max(g.get("ended", 0) for g in gs)
-            if any(g["status"] != "done" for g in gs) or packed.get(ch) == stamp or (ch, stamp) in self._pack_failed:
-                continue
-            out = os.path.join(self.root, "library", f"{ch}.{self.cfg['pack']['format']}")
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            cmd = [self.python, os.path.join(self.skill, "tools", "pack.py"), "make", os.path.join(self.out, ch), "--out", out,
-                   "--preset", preset, "--format", self.cfg["pack"]["format"], "--manga", "--force"]
-            if self.cfg["pack"]["series"]:
-                cmd += ["--series", self.cfg["pack"]["series"]]
-            if titles.get(ch):
-                cmd += ["--title", titles[ch]]
-            try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
-            except subprocess.TimeoutExpired:
-                r = subprocess.CompletedProcess(cmd, 1, "", "packing took over 30 minutes")
-            if r.returncode == 0:
-                packed[ch] = stamp
-                dump(packed, os.path.join(self.root, "packed.json"))
-                self.say("packed", ch, "->", os.path.relpath(out, self.root))
-            else:
-                self.say("packing", ch, "failed (it is tried again the next time the runner starts):", (r.stderr or r.stdout).strip()[-200:])
-                self._pack_failed.add((ch, stamp))                  # not again every pass
+        """Pack every chapter whose groups are all done and whose archive is missing or out of date. The layout, the
+        labels a reader app shows and the record inside each archive are rig/library.py's."""
+        import library
+        library.pack_ready(self, q)
 
     # ---- the loop
     def stop_command(self):
@@ -731,10 +797,12 @@ class Run:
         workers, limit = int(self.cfg["run"]["workers"]), float(self.cfg["run"]["max_minutes"]) * 60
         cap = int(self.cfg["run"]["max_paid_calls"])
         pause = os.path.join(self.root, "PAUSE")
+        self._paid_now = lambda: self.paid_calls(q, t0)             # for the figures a group's launcher hands its agent
         while True:
             passes += 1
             try:
                 self.take_requeues(q)
+                self.pulse(q, t0)
                 for g in q:
                     if g["status"] != "running":
                         continue
@@ -765,6 +833,11 @@ class Run:
                         self.finish(g)
                         g["why"] = f"stopped after {self.cfg['run']['max_minutes']} min"
                         self.say(g["id"], "stopped: ran past the time limit")
+                    elif (quiet := self.idle(g)):
+                        self.kill(g)
+                        self.finish(g)
+                        g["why"] = quiet
+                        self.say(g["id"], quiet)
                 running = [g for g in q if g["status"] == "running"]
                 todo = [g for g in q if g["status"] == "todo"]
                 if os.path.exists(pause):
@@ -775,6 +848,8 @@ class Run:
                     why = "queue empty"
                 elif cap and self.paid_calls(q, t0) >= cap:
                     why = f"[run] max_paid_calls reached ({self.paid_calls(q, t0)} image-model and reader calls this run)"
+                elif (over := self.over_budget(q, t0)):
+                    why = over
                 else:
                     why = self.stop_command()
                 hold = None
@@ -793,6 +868,7 @@ class Run:
                         self.say(g["id"], "started", f"({len(g['pages'])} pages)")
                 dump(q, self.queue_path)
                 self.pack(q)
+                self.write_status(q, why, hold)
                 if why and not any(g["status"] == "running" for g in q):
                     self.summary(q, t0, why)
                     break
@@ -810,6 +886,7 @@ class Run:
                  f"pages lettered: {pages} in {len(mine)} groups; failed groups: {sum(g['status'] == 'failed' for g in mine)}; "
                  f"paid image and reader calls: {sum(g.get('paid_calls', 0) for g in mine)}",
                  f"left in the queue: {sum(len(g['pages']) for g in q if g['status'] == 'todo')} pages in {sum(g['status'] == 'todo' for g in q)} groups"]
+        lines += self.token_lines(mine)
         with open(os.path.join(self.root, "last-run.txt"), "w") as f:
             f.write("\n".join(lines) + "\n")
         with open(os.path.join(self.root, "runs.log"), "a") as f:
@@ -817,8 +894,26 @@ class Run:
         self.say("runner end:", why)
         self.notify(f"Run finished: {pages} pages lettered; {why}")
 
-    def status(self):
+    def write_status(self, q, why, hold):
+        """status.json and status.html, whole, once a pass. A page that cannot be written must not hold the run up."""
+        try:
+            statuspage.write(self.root, statuspage.snapshot(self, q, why, hold, live=True))
+        except Exception as e:  # noqa: BLE001
+            if not self._said.get("status page"):
+                self._said["status page"] = True
+                self.say("the status page could not be written (the run carries on):", repr(e)[:200])
+
+    def status(self, forms=()):
         q = self.queue()
+        if forms:
+            snap = statuspage.snapshot(self, q, live=bool(self.other_runner()))
+            if "--html" in forms:
+                path = statuspage.write(self.root, snap, also_json=False)
+                if "--json" not in forms:
+                    print(path)
+            if "--json" in forms:
+                print(json.dumps(snap, indent=1, ensure_ascii=False))
+            return
         by = lambda s: [g for g in q if g["status"] == s]  # noqa: E731
         done, fail, runn, todo = by("done"), by("failed"), by("running"), by("todo")
         got = sum(len(g["pages"]) - len(g.get("missing", [])) for g in done + fail)
@@ -827,16 +922,151 @@ class Run:
             mins = sorted((g["ended"] - g["started"]) / 60 for g in done)
             calls = sum(g.get("paid_calls", 0) for g in done)
             print(f"minutes a group: median {mins[len(mins) // 2]:.0f}, longest {mins[-1]:.0f}   |   paid calls: {calls} ({calls / max(1, got):.1f} a page)")
+        t = ledger.total(self.tokens_of(g) for g in done + fail + runn)
+        if t:
+            print(f"agent tokens: input {t['input']:,}, cached input {t['cache_read']:,}, output {t['output']:,}   |   breakdown: run.py cost")
         print(f"free disk: {self.free_gb():.1f} GB; PAUSE file: {'yes' if os.path.exists(os.path.join(self.root, 'PAUSE')) else 'no'}")
         flagged = [f"{g['chapter']}/{s}" for g in q for s in (g.get("flags") or {})]
         if flagged:
             print(f"pages with something to look at ({len(flagged)}):", ", ".join(flagged[:20]) + (" ..." if len(flagged) > 20 else ""))
+        quiet = [f"{g['id']} ({g['idle_minutes']} min)" for g in runn if g.get("idle_minutes")]
+        if quiet:
+            print("running but written nothing lately:", ", ".join(quiet))
         if fail:
             print("failed:", ", ".join(f"{g['id']} ({g.get('why') or 'missing ' + ','.join(g.get('missing', []))})" for g in fail[:12]))
         log = os.path.join(self.root, "run.log")
         if os.path.exists(log):
             with open(log) as f:
                 print("last log lines:\n" + "".join("  " + line for line in f.readlines()[-5:]), end="")
+
+    # ---- run operations: what the agents used (docs/operations.md)
+    def tokens_of(self, g):
+        """A group's token usage: read now while it runs (or for a group filed before the ledger existed), else as filed."""
+        if g["status"] != "running" and isinstance(g.get("usage"), dict):
+            return g["usage"]
+        return ledger.read_group(self.gdir(g))
+
+    def over_budget(self, q, t0):
+        """Why no group may start: [run] max_usd is set and this run's agents have reached it by the operator's prices."""
+        cap = float(self.cfg["run"]["max_usd"])
+        if not cap:
+            return None
+        try:
+            prices = ledger.load_prices(self.root)
+        except ValueError as e:
+            return f"[run] max_usd cannot be checked: {e}"
+        if not prices:
+            if not self._said.get("no prices"):
+                self._said["no prices"] = True
+                self.say("[run] max_usd is set but the run folder has no prices.toml: it is not enforced")
+            return None
+        mine = [g for g in q if g["status"] == "running" or (g["status"] in ("done", "failed") and g.get("ended", 0) >= t0)]
+        spent = sum(ledger.money(self.tokens_of(g), prices, g.get("agent") or "")[0] or 0.0 for g in mine)
+        return f"[run] max_usd reached (${spent:,.2f} of agent tokens this run, by prices.toml)" if spent >= cap else None
+
+    def token_lines(self, groups):
+        """A line for the end-of-run summary: tokens, and money when the operator gave prices."""
+        t = ledger.total(self.tokens_of(g) for g in groups)
+        if t is None:
+            return []
+        line = f"agent tokens: input {t['input']:,}, cached input {t['cache_read']:,}, cache write {t['cache_write']:,}, output {t['output']:,}"
+        try:
+            prices = ledger.load_prices(self.root)
+        except ValueError:
+            prices = None
+        if prices:
+            usd = [ledger.money(self.tokens_of(g), prices, g.get("agent") or "")[0] for g in groups]
+            line += f"; ${sum(x for x in usd if x is not None):,.2f} by prices.toml"
+        return [line]
+
+    # ---- run operations: what the launcher tells the agent (mtlib/runline.py prints it after every mt command)
+    def budget_exports(self, g):
+        """More variables for the `mt` launcher's export line: when the group started, its time limit, the run's
+        paid calls so far and their cap, and the pages in the group."""
+        paid = getattr(self, "_paid_now", lambda: 0)()
+        return (f" MT_RIG_STARTED={int(time.time())} MT_RIG_MAX_MINUTES={float(self.cfg['run']['max_minutes']):g}"
+                f" MT_RIG_PAID_CAP={int(self.cfg['run']['max_paid_calls'])} MT_RIG_PAID_BEFORE={paid} MT_RIG_PAGES={len(g['pages'])}")
+
+    # ---- run operations: a stuck agent, a dead runner (docs/operations.md)
+    def idle(self, g):
+        """Report a running group whose agent has written nothing for [run] idle_minutes. Returns the reason to stop
+        it when [run] idle_stop is set, else None. Time the runner itself was not running is not the agent's."""
+        mins = float(self.cfg["run"]["idle_minutes"])
+        if mins <= 0:
+            g.pop("idle_minutes", None)
+            return None
+        quiet = (self.now() - max(watch.last_activity(self.gdir(g)), g.get("started", 0), self._awake)) / 60
+        if quiet < mins:
+            if g.pop("idle_minutes", None) is not None:
+                self.say(g["id"], "is writing again")
+            return None
+        why = f"its agent wrote nothing for {quiet:.0f} min ([run] idle_minutes = {mins:g})"
+        if self.cfg["run"]["idle_stop"]:
+            return "stopped: " + why
+        if "idle_minutes" not in g:                                 # said once for each quiet spell, not every pass
+            self.say(g["id"], "IDLE:", why)
+            self.notify(f"Group {g['id']} may be stuck: {why}")
+        g["idle_minutes"] = round(quiet)
+        return None
+
+    def pulse(self, q, t0):
+        """Once a pass: notice that the runner itself was not running, send the heartbeat, send the digest when due."""
+        now = self.now()
+        if self._pass_at is None:
+            self._awake = now                                       # a runner just started cannot say what its agents did before it
+        elif now - self._pass_at > max(300.0, 10 * float(self.cfg["run"]["poll_seconds"])):
+            self._awake = now
+            self.say(f"the runner made no pass for {(now - self._pass_at) / 60:.0f} min (the machine slept, or a pass was held up); "
+                     "the agents' quiet time is counted from now")
+        self._pass_at = now
+        target = str(self.cfg["notify"]["heartbeat"]).strip()
+        if target:
+            err = watch.beat(target, self.root)
+            if bool(err) != bool(self._said.get("heartbeat")):
+                self.say("heartbeat failing (the run carries on):" if err else "heartbeat answering again", err or "")
+            self._said["heartbeat"] = err
+        hours = float(self.cfg["notify"]["digest_hours"])
+        if self._digest_at is None:
+            self._digest_at = now
+        if hours > 0 and now - self._digest_at >= hours * 3600:
+            self._digest_at = now
+            text = self.digest(q, t0, now)
+            self.say(text)
+            self.notify(text)
+
+    def digest(self, q, t0, now):
+        mine = [g for g in q if g.get("ended", 0) >= t0 and g["status"] in ("done", "failed")]
+        running = [g for g in q if g["status"] == "running"]
+        text = (f"Run digest after {(now - t0) / 3600:.1f} h: {sum(len(g['pages']) - len(g.get('missing', [])) for g in mine)} pages lettered "
+                f"in {len(mine)} groups, {sum(g['status'] == 'failed' for g in mine)} failed; {len(running)} groups running, "
+                f"{sum(g['status'] == 'todo' for g in q)} to do; {self.paid_calls(q, t0)} paid calls")
+        quiet = [g["id"] for g in running if g.get("idle_minutes")]
+        if quiet:
+            text += f"; written nothing lately: {', '.join(quiet)}"
+        t = ledger.total(self.tokens_of(g) for g in mine + running)
+        if t:
+            text += f"; agent tokens: input {t['input']:,}, cached input {t['cache_read']:,}, output {t['output']:,}"
+        return text
+
+    def cost(self):
+        """Tokens per group, chapter and lane, for every attempt of every group that has started; money only with prices."""
+        q = load(self.queue_path, None) or []
+        known = {g["id"]: g for g in q}
+        rows = [{"id": g["id"], "chapter": g["chapter"], "agent": g.get("agent") or "?", "status": g["status"], "usage": self.tokens_of(g)}
+                for g in q if g["status"] in ("running", "done", "failed")]
+        old = os.path.join(self.root, "groups", ".old")              # attempts set aside by `requeue`: their tokens were used too
+        for name in sorted(os.listdir(old), key=nat) if os.path.isdir(old) else []:
+            g = known.get(name.rsplit(".", 1)[0], {})
+            rows.append({"id": name.rsplit(".", 1)[0] + " (earlier attempt)", "chapter": g.get("chapter", "?"), "agent": g.get("agent") or "?",
+                         "status": "set aside", "usage": ledger.read_group(os.path.join(old, name))})
+        if not rows:
+            print("no group has started yet: nothing to count")
+            return
+        try:
+            prices = ledger.load_prices(self.root)
+        except ValueError as e:
+            sys.exit(str(e))
+        print(ledger.report(rows, prices))
 
     def requeue(self, ids):
         q = self.queue()
@@ -869,13 +1099,14 @@ def init(root, pages):
     if not os.path.exists(os.path.join(root, "glossary.json")):
         dump({k: [] for k in GLOSSARY_KEYS}, os.path.join(root, "glossary.json"))
     notes = os.path.join(root, "series.md")
-    if not os.path.exists(notes):
-        with open(notes, "w") as f:
-            f.write("")
+    if not os.path.exists(notes):                                   # the decisions to make once, as questions in comments:
+        template = os.path.join(REPO, "skills", "manga-localize", "prompts", "series.template.md")   # nothing reaches a brief until answered
+        with open(notes, "w") as f, open(template) as t:
+            f.write(t.read())
     q = Run(root).build()                                           # counted, not saved: the queue is cut when the run first starts,
     print(f"{root}: {len({g['chapter'] for g in q})} chapter(s), {sum(len(g['pages']) for g in q)} pages in {len(q)} groups "
           f"of {DEFAULTS['run']['group_pages']}.")                   # so group_pages and only can still be changed
-    print("Next, in run.toml: confirm [pages] rights_confirmed, set [agent] command. Write the series' own rules in series.md. Then `run.py run " + root + "`.")
+    print("Next, in run.toml: confirm [pages] rights_confirmed, set [agent] command. Answer the questions in series.md (the series' own rules). Then `run.py run " + root + "`.")
 
 
 def main(argv):
@@ -890,6 +1121,17 @@ def main(argv):
     if cmd == "requeue":
         root = rest[0] if rest and os.path.exists(os.path.join(rest[0], "run.toml")) else "."
         return Run(root).requeue(rest[1:] if root != "." else rest)
+    if cmd == "skim":
+        import context
+        if rest and rest[0] in ("-h", "--help"):
+            print(context.__doc__)
+            return
+        root = rest[0] if rest and os.path.exists(os.path.join(rest[0], "run.toml")) else "."
+        return context.skim(Run(root), rest[1:] if root != "." else rest)
+    if cmd == "cost":
+        if len(rest) > 1 or any(x.startswith("-") for x in rest):
+            sys.exit("usage: run.py cost [RUN_DIR]     e.g. run.py cost runs/my-series")
+        return Run(rest[0] if rest else ".").cost()
     if cmd in ("run", "status"):
         lane = None
         for i, x in enumerate(rest):
@@ -899,10 +1141,12 @@ def main(argv):
             if x.startswith("--lane="):
                 lane, rest = x.split("=", 1)[1], rest[:i] + rest[i + 1:]
                 break
+        forms = [x for x in rest if cmd == "status" and x in ("--json", "--html")]
+        rest = [x for x in rest if x not in forms]
         if len(rest) > 1 or any(x.startswith("-") for x in rest):
-            sys.exit(f"usage: run.py {cmd} [RUN_DIR] [--lane NAME]")
+            sys.exit(f"usage: run.py {cmd} [RUN_DIR] [--lane NAME]" + (" [--json] [--html]     e.g. run.py status runs/my-series --html" if cmd == "status" else ""))
         run = Run(rest[0] if rest else ".", lane)
-        return run.run() if cmd == "run" else run.status()
+        return run.run() if cmd == "run" else run.status(forms)
     sys.exit(f"unknown command {cmd}; see run.py --help")
 
 
