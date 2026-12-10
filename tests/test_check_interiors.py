@@ -19,9 +19,10 @@ def mt(cwd, *args):
     return subprocess.run(MT + [str(a) for a in args], cwd=cwd, capture_output=True, text=True)
 
 
-def balloon_page(d, erase_furigana=False, grain=False, burst=False):
+def balloon_page(d, erase_furigana=False, grain=False, burst=False, mask_grow=0):
     """One balloon whose source lettering is a column of big strokes with a column of small ones beside it (furigana).
-    The glyph mask, as an agent draws it, covers the big strokes only. Returns the folder, lettered for real."""
+    The glyph mask, as an agent draws it, covers the big strokes only. Returns the folder, lettered for real.
+    mask_grow: how many pixels the interior mask runs past the true interior, onto the balloon's outline."""
     os.makedirs(d / "masks", exist_ok=True)
     os.makedirs(d / "work", exist_ok=True)
     paper, ink = (0, 255) if burst else (255, 0)
@@ -53,7 +54,9 @@ def balloon_page(d, erase_furigana=False, grain=False, burst=False):
     Image.fromarray(src).save(d / "source.png")
     Image.fromarray(clean).save(d / "clean.png")
     Image.fromarray(glyph.astype(np.uint8) * 255).save(d / "masks" / "b1.text.png")
-    Image.fromarray(inside).save(d / "masks" / "b1.int.png")
+    mask = np.zeros(src.shape, np.uint8)
+    cv2.ellipse(mask, (300, 200), (192 + mask_grow, 142 + mask_grow), 0, 0, 360, 255, -1)
+    Image.fromarray(mask).save(d / "masks" / "b1.int.png")
     job = {"source": "source.png", "defaults": {"font": FACE, "min_size": 10, "max_size": 30},
            "regions": [{"id": "b1", "text": "GOOD MORNING, EVERYONE.", "shape": {"mask": "masks/b1.int.png"}, **({"fill": "#fff"} if burst else {})}]}
     (d / "job.json").write_text(json.dumps(job))
@@ -101,6 +104,36 @@ def test_pale_scan_grain_is_not_listed_and_a_new_stray_stroke_is(tmp_path):
     r, got = check(d, "--interiors", "masks")
     (m,) = got["interiors"][0]["marks"]
     assert r.returncode == 1 and m["in_source"] == 0 and 145 <= m["bbox"][0] and m["bbox"][2] <= 180 and "not in the source" in r.stdout
+
+
+def test_an_interior_mask_that_runs_onto_the_outline_lists_the_outline_apart_and_does_not_fail(tmp_path):
+    r, got = check(balloon_page(tmp_path, erase_furigana=True, mask_grow=12), "--interiors", "masks")
+    b = got["interiors"][0]
+    assert r.returncode == 0 and got["interiors_clear"] and b["marks"] == [] and b["on_edge"] and b["on_edge"][0]["px"] > 500, r.stdout
+    assert "on its edge, not counted" in r.stdout and "0 hold ink" in r.stdout
+    # the furigana, well inside, is still counted on the same page
+    r, got = check(balloon_page(tmp_path / "left", mask_grow=12), "--interiors", "masks")
+    b = got["interiors"][0]
+    assert r.returncode == 1 and b["on_edge"] and b["marks"] and all(inside_furigana(m["bbox"]) for m in b["marks"]), r.stdout
+
+
+def test_a_leftover_a_few_dozen_pixels_in_size_on_a_large_page_is_listed(tmp_path):
+    # a stroke about 17 by 8 px on a page 2800 px high: the size of the thing this sweep is for
+    d = tmp_path
+    os.makedirs(d / "masks")
+    src = np.full((2800, 1900), 255, np.uint8)
+    cv2.ellipse(src, (900, 1200), (420, 520), 0, 0, 360, 0, 9)
+    mask = np.zeros(src.shape, np.uint8)
+    cv2.ellipse(mask, (900, 1200), (414, 514), 0, 0, 360, 255, -1)
+    final = src.copy()
+    cv2.line(final, (1100, 1000), (1116, 1006), 0, 4)
+    none = np.zeros(src.shape, np.uint8)
+    for name, im in (("source.png", src), ("final.png", final), ("masks/b1.int.png", mask), ("none.png", none)):
+        Image.fromarray(im).save(d / name)
+    r = mt(d, "check", "--source", "source.png", "--final", "final.png", "--glyph", "none.png", "--letters", "none.png", "--interiors", "masks",
+           "--json", "check.json")
+    (m,) = json.load(open(d / "check.json"))["interiors"][0]["marks"]
+    assert r.returncode == 1 and 40 <= m["px"] <= 120 and 1095 <= m["bbox"][0] and m["bbox"][2] <= 1122 and m["in_source"] == 0, r.stdout
 
 
 def test_a_black_burst_is_swept_for_light_marks(tmp_path):

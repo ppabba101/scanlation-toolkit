@@ -369,7 +369,9 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    `check` looks under. It prints, balloon by balloon, each mark's box and size and
    whether it was in the source, and exits 1 when any balloon holds one. It is a list
    to look at, not a verdict: a sweat drop or heart the artist drew in the balloon, a
-   mark you left as drawn and dark scan grain are listed too. Crop each box at 3x
+   mark you left as drawn and dark scan grain are listed too. Ink that runs off the
+   edge of the interior, which is most often the mask lying on the balloon's own
+   outline, is printed apart as "on its edge, not counted". Crop each box at 3x
    beside the source; erase what is left-over lettering (`fill --mask` in a white
    balloon) and name the rest in one line of the report.
 
