@@ -73,6 +73,9 @@ scope: leave them as they are. Run the tools from the page folder.
    - text left behind at a balloon edge: tighten that box to the text, add `"cut": true`;
    - an outline painted red: the box takes in outline, tighten it;
    - English too small or breaking badly: shorten the line, or set `"lines": [...]`.
+     `mt capacity work/clean.png --job job.json` says how many characters each balloon holds
+     at its size, so the shorter wording is chosen by a number (it is a rough one, and
+     never a reason to drop meaning).
      If you have a shorter wording ready, give it as `"text_short"` beside `"text"` and
      let the tool decide: it sets the full line first and takes the short one only when
      the full line does not fit, would be under 8 px or well under the source's size,

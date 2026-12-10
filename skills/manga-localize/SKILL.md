@@ -85,6 +85,7 @@ by expanding a variable.
 | | `edit` | image-model lettering of one sound effect, composited as whole letter components |
 | | `quad --mask / --pts` | the four corners of lettering that lies on a surface in perspective, for a region's `"quad"` |
 | | `style --mask` | measured size and weight of source lettering |
+| | `capacity --job / --mask` | before the wording is settled: how many characters and lines of English each balloon holds at the dialogue size |
 | | `letter --job` | typeset dialogue from `job.json` |
 | check | `diff a b --allow` | did anything change outside the masks you declared |
 | | `check` | old lettering left behind, art whited out, blank patches where art should continue |
@@ -124,6 +125,27 @@ Translate from the page: who speaks, what just happened, how loud. Write for the
 space. The English must be correct, natural English in the speaker's voice; a dialect,
 a lisp or a catchphrase stays one. Record source and English for every region in
 `job.json`, including the ones you leave.
+
+**Know the space before you settle the wording.** As soon as the balloon interiors exist
+(`flood`, or `balloons`), `mt capacity <page> --job job.json` (or `--mask
+masks/b1.int.png --mask …` before there is a job) prints for each balloon how many
+characters and words of ordinary English set at the dialogue size, in how many lines
+and how long a line, and with `--words 12,20` the size a line of that many words would
+come down to. The same goes to `capacity.json`. The size is each balloon's own largest:
+its style's `max_size`, or the size of its source characters when the region has
+`"like"`; `--size N` measures every balloon at one chapter-wide dialogue size instead.
+The typesetter itself does the measuring, on the region as `letter` will set it, so a
+line within the figure does set at that size.
+
+Use the figure to choose between two wordings that both say what the Japanese says:
+take the one that fits. It is a rough unit. Letters differ in width and lines break
+differently; in a balloon wide enough for twenty characters a line, other wordings came
+within about a tenth of the figure on drawn test balloons, and in a narrow one (eight
+characters a line) anywhere from 0.6 to 1.5 times it, because there one long word
+decides. `capacity` marks those `narrow` and says how long a word still sits on a line.
+**Meaning is never cut to meet the figure.** A line that needs the room is set smaller;
+`letter` then says by how much it is over, and that is the right outcome for a line
+that cannot be said shorter.
 
 Each effect gets a real English effect that fits the action; read them back in panel
 order: they should tell the sequence (catch, then slam), and two effects saying the

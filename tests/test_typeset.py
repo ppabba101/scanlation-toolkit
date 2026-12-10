@@ -359,3 +359,143 @@ def test_text_sized_from_its_source_is_not_narrowed_past_the_floor_to_gain_size(
         assert rep["status"] == "set" and rep["scale_x"] >= 0.90, rep
         seen.append(rep["scale_x"])
     assert min(seen) < 1.0, f"the test needs a balloon where narrowing is taken: {seen}"
+
+
+# ------------------------------------------------------------------------------------------------ capacity
+
+from mtlib import capacity  # noqa: E402
+
+OTHER = ("Nobody told me the shop would close early today, so I walked all the way there for nothing and came "
+         "back with empty hands and sore feet, which is about what I expected from this week.").split()
+
+
+def shapes_page(d, size=14):
+    """Four balloons of different shapes on one page, sized by the job's own max_size; one is a mask file."""
+    Image.new("RGB", (700, 500), "white").save(d / "page.png")
+    m = Image.new("L", (700, 500), 0)
+    ImageDraw.Draw(m).ellipse([380, 260, 560, 400], fill=255)
+    m.save(d / "blob.int.png")
+    regions = [{"id": "wide", "shape": {"ellipse": [20, 20, 240, 130]}}, {"id": "tall", "shape": {"ellipse": [380, 20, 480, 210]}},
+               {"id": "box", "shape": {"box": [20, 220, 150, 300]}}, {"id": "blob", "shape": {"mask": "blob.int.png"}}]
+    doc = {"defaults": {"font": "ComicNeue-Bold.ttf", "min_size": 8, "max_size": size, "fill": "#111", "line_spacing": 1.14,
+                        "margin": 5, "caps": True}, "regions": regions}
+    json.dump(doc, open(d / "job.json", "w"))
+    return doc
+
+
+def set_with(d, doc, texts):
+    """Letter the page with these texts in its regions: {id: report row}."""
+    json.dump({**doc, "regions": [{**r, "text": texts[r["id"]]} for r in doc["regions"]]}, open(d / "job.json", "w"))
+    return {x["id"]: x for x in letter_here(d)["regions"]}
+
+
+def at_full_size(row, size):
+    return row["status"] == "set" and row["size"] >= size and row["scale_x"] == 1.0 and not row["hyphenated"]
+
+
+def test_a_line_within_the_stated_capacity_sets_at_that_size_and_one_over_it_does_not(tmp_path):
+    doc = shapes_page(tmp_path)
+    r = mt(tmp_path, "capacity", "page.png", "--job", "job.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    cap = {x["id"]: x for x in json.load(open(tmp_path / "capacity.json"))["regions"]}
+    assert set(cap) == {"wide", "tall", "box", "blob"} and all(c["size"] == 14 and c["words"] >= 3 for c in cap.values()), cap
+    for c in cap.values():
+        assert c["chars"] == len(c["sample"]) and c["lines"] == len(c["line_chars"]) and c["chars_per_line"] == max(c["line_chars"])
+        assert f"holds about {c['chars']} characters ({c['words']} words) in {c['lines']} line(s)" in r.stdout
+    assert cap["wide"]["chars"] > cap["box"]["chars"] and cap["tall"]["chars_per_line"] < cap["wide"]["chars_per_line"]
+    # the same job, lettered: what capacity said fits, fits at that size, at full width, with no word broken
+    got = set_with(tmp_path, doc, {k: c["sample"] for k, c in cap.items()})
+    assert all(at_full_size(got[k], 14) for k in cap), got
+    assert all(len(got[k]["lines"]) == cap[k]["lines"] for k in cap)
+    # one word more does not
+    got = set_with(tmp_path, doc, {k: capacity.filler(c["words"] + 1) for k, c in cap.items()})
+    assert not any(at_full_size(got[k], 14) for k in cap), got
+    # Characters are a rough unit. With other words the figure held to within a tenth in the wide shapes and to
+    # between 0.6 and 1.5 times in the tall one, where a single long word decides; so what is claimed for any
+    # wording is only the band: half the figure fits everywhere, twice the figure nowhere.
+    def other(limit, over=False):
+        """Whole words of the other passage: as many as stay within `limit` characters, or the first that pass it."""
+        n = 1
+        while len(" ".join(OTHER[i % len(OTHER)] for i in range(n + 1))) <= limit:
+            n += 1
+        return " ".join(OTHER[i % len(OTHER)] for i in range(n + (1 if over else 0)))
+    got = set_with(tmp_path, doc, {k: other(0.5 * c["chars"]) for k, c in cap.items()})
+    assert all(at_full_size(got[k], 14) for k in cap), got
+    got = set_with(tmp_path, doc, {k: other(2 * c["chars"], over=True) for k, c in cap.items()})
+    assert not any(at_full_size(got[k], 14) for k in cap), got
+    assert "tall" in r.stdout and r.stdout.count("narrow:") == 1 and cap["tall"]["narrow"] and not cap["wide"]["narrow"]
+
+
+def test_capacity_says_what_size_a_longer_line_comes_down_to(tmp_path):
+    doc = shapes_page(tmp_path)
+    r = mt(tmp_path, "capacity", "page.png", "--job", "job.json", "--only", "box", "--words", "2,16,90", "--out", "cap.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    (box,) = json.load(open(tmp_path / "cap.json"))["regions"]
+    assert 2 < box["words"] < 16, box
+    short, longer, far = box["at_words"]
+    assert short["size"] == 14 and 8 <= longer["size"] < 14 and far["size"] is None, box["at_words"]
+    assert "90 words" in r.stdout and "do not fit at 8px" in r.stdout
+    # and that is the size the typesetter gives the same line
+    got = set_with(tmp_path, {**doc, "regions": [x for x in doc["regions"] if x["id"] == "box"]}, {"box": capacity.filler(16)})
+    assert got["box"]["size"] == longer["size"] and got["box"]["scale_x"] == longer["width"]
+
+
+def test_capacity_of_a_region_set_like_its_source_is_at_the_source_characters_size(tmp_path):
+    src = np.full((420, 400, 3), 255, np.uint8)
+    for k in range(5):                                   # a column of five 20 px characters
+        src[60 + k * 28: 80 + k * 28, 190:210] = 0
+    Image.fromarray(src).save(tmp_path / "source.png")
+    Image.fromarray((src[..., 0] < 128).astype(np.uint8) * 255).save(tmp_path / "like.png")
+    Image.new("RGB", (400, 420), "white").save(tmp_path / "page.png")
+    doc = {"source": "source.png", "defaults": {"font": "ComicNeue-Bold.ttf", "min_size": 8, "fill": "#111", "line_spacing": 1.14, "margin": 5},
+           "regions": [{"id": "a", "like": "like.png", "shape": {"ellipse": [90, 20, 310, 400]}}]}
+    json.dump(doc, open(tmp_path / "job.json", "w"))
+    r = mt(tmp_path, "capacity", "page.png", "--job", "job.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    (cap,) = json.load(open(tmp_path / "capacity.json"))["regions"]
+    assert "source lettering" in cap["size_from"] and 18 <= cap["size"] <= 26 and cap["words"] >= 2, cap
+    got = set_with(tmp_path, doc, {"a": cap["sample"]})["a"]
+    assert got["status"] == "set" and got["size"] >= cap["size"] and got["scale_x"] == 1.0, (got, cap)
+    got = set_with(tmp_path, doc, {"a": capacity.filler(cap["words"] * 3)})["a"]
+    assert got["status"] != "set" or got["size"] < cap["size"], (got, cap)
+
+
+def test_capacity_from_bare_interior_masks_before_there_is_a_job(tmp_path):
+    shapes_page(tmp_path)
+    os.remove(tmp_path / "job.json")
+    r = mt(tmp_path, "capacity", "page.png", "--mask", "blob.int.png", "--font", "ComicNeue-Bold.ttf", "--size", 12)
+    assert r.returncode == 0, r.stdout + r.stderr
+    (row,) = json.load(open(tmp_path / "capacity.json"))["regions"]
+    assert row["id"] == "blob" and row["size"] == 12 and row["size_from"] == "--size" and row["font"] == "ComicNeue-Bold.ttf" and row["words"] > 5
+    assert "rough unit" in r.stdout and "never cut meaning" in r.stdout
+
+
+def test_capacity_marks_a_line_already_written_that_is_over(tmp_path):
+    doc = shapes_page(tmp_path)
+    doc["regions"][2]["text"] = " ".join(OTHER)
+    doc["regions"][0]["text"] = "Fine."
+    json.dump(doc, open(tmp_path / "job.json", "w"))
+    r = mt(tmp_path, "capacity", "page.png", "--job", "job.json")
+    cap = {x["id"]: x for x in json.load(open(tmp_path / "capacity.json"))["regions"]}
+    assert cap["box"]["text_over"] == len(" ".join(OTHER)) - cap["box"]["chars"] > 0 and cap["wide"]["text_over"] == 0
+    assert "over at this size" in r.stdout and "text_over" not in cap["tall"]
+
+
+def test_capacity_fails_with_the_fix_when_it_has_nothing_to_measure(tmp_path):
+    Image.new("RGB", (300, 200), "white").save(tmp_path / "page.png")
+    r = mt(tmp_path, "capacity", "page.png")
+    assert r.returncode != 0 and "--job" in r.stderr + r.stdout and "--mask" in r.stderr + r.stdout
+    json.dump({"regions": [{"id": "s1", "text": "BAM", "size": 30, "center": [100, 100]}]}, open(tmp_path / "job.json", "w"))
+    r = mt(tmp_path, "capacity", "page.png", "--job", "job.json")
+    assert r.returncode != 0 and "\"shape\"" in r.stderr + r.stdout
+    r = mt(tmp_path, "capacity", "page.png", "--job", "nope.json")
+    assert r.returncode != 0 and "nope.json" in r.stderr + r.stdout
+    r = mt(tmp_path, "capacity", "page.png", "--mask", "page.png", "--words", "a,b")
+    assert r.returncode != 0 and "--words 12,20" in r.stderr + r.stdout
+
+
+def test_capacity_help_gives_an_example_and_says_what_the_number_is_for(tmp_path):
+    r = mt(tmp_path, "capacity", "--help")
+    assert r.returncode == 0 and "mt capacity work/clean.png --job job.json" in r.stdout
+    flat = " ".join(r.stdout.split())
+    assert "Characters are a rough unit" in flat and "Meaning is never cut" in flat and "choosing between two wordings" in flat

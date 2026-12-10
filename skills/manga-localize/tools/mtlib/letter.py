@@ -328,7 +328,7 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
                             if best is None or score > best["score"]:
                                 best = cand
                         elif over is None or score > over["score"]:
-                            over = cand
+                            over = {**cand, "over_cap": True}
                         break  # smallest workable vertical offset for this wrap and position
         # Wraps cut to the balloon's own shape. The wraps above give every line about the same
         # width, so in a round balloon the first and last lines hit the curve and the whole
@@ -382,7 +382,7 @@ def _fit_core(r: dict, mask: np.ndarray, font_path: str, S: float, shift: bool) 
                                 if best is None or score > best["score"]:
                                     best = cand
                             elif over is None or score > over["score"]:
-                                over = cand
+                                over = {**cand, "over_cap": True}
                             found = True
                             break
                     if found:
@@ -703,21 +703,14 @@ def _place_layer(r: dict, font_path: str, S: float) -> Image.Image:
     return layer
 
 
-def cmd_letter(a) -> None:
-    with open(a.job) as f:
-        job = json.load(f)
-    base_dir = os.path.dirname(os.path.abspath(a.job))
-    page = load_rgb(a.image)
-    H, W = page.shape[:2]
-    S = float(a.scale)
-    if S != 1.0:
-        page_out = cv2.resize(page, (int(round(W * S)), int(round(H * S))), interpolation=cv2.INTER_LANCZOS4)
-    else:
-        page_out = page.copy()
-    canvas = Image.fromarray(page_out).convert("RGBA")
-    letters = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    defaults = {"font": "dialogue", "max_size": 15, "min_size": 8, "fill": "#111", "line_spacing": 1.12,
-                "margin": 4, "caps": True}
+DEFAULTS = {"font": "dialogue", "max_size": 15, "min_size": 8, "fill": "#111", "line_spacing": 1.12,
+            "margin": 4, "caps": True}
+
+
+def load_sheet(job: dict, base_dir: str) -> tuple[dict, dict]:
+    """The defaults a job's regions start from and the styles they may name. The chapter's own choice of faces
+    and its acronyms, when its style sheet gives them, are written into `job`."""
+    defaults = dict(DEFAULTS)
     defaults.update(job.get("defaults", {}))
     # A style sheet makes choices consistent across a chapter: a region says WHAT it is
     # ("style": "whisper") and the sheet says how that is set. Looked for in the job itself,
@@ -736,6 +729,117 @@ def cmd_letter(a) -> None:
                         styles.setdefault(k, v)
             except Exception as e:  # noqa: BLE001
                 print(f"note: could not read {cand}: {e}")
+    return defaults, styles
+
+
+def resolve_region(raw: dict, job: dict, defaults: dict, styles: dict, base_dir: str, page_hw: tuple, src: dict):
+    """A region as it will be set: defaults, then its style, then what it states itself; and, where it is to be
+    set like its source lettering, what that lettering measures. Returns (region, the style's own settings, font
+    path, a note on the source lettering). `src` holds the source page between calls. Used by `letter` and by
+    `capacity`, so that what one promises the other does."""
+    H, W = page_hw
+    st_key = raw.get("style")
+    st_def = {}
+    if st_key and st_key in styles:
+        st_def = {k: v for k, v in styles[st_key].items() if k not in ("when", "note", "example")}
+    r = {**defaults, **st_def, **raw}
+    like_note = ""
+    if raw.get("scale_x"):
+        r["_sx"] = float(raw["scale_x"])            # a width given in the job is the width the fit is measured at
+    if raw.get("like"):
+        from .style import measure_style
+        if src.get("gray") is None:
+            sp = job.get("source", "source.png")
+            src["gray"] = cv2.cvtColor(load_rgb(sp if os.path.isabs(sp) else os.path.join(base_dir, sp)), cv2.COLOR_RGB2GRAY)
+        lp = raw["like"]
+        st = measure_style(src["gray"], load_mask(lp if os.path.isabs(lp) else os.path.join(base_dir, lp), (H, W)))
+        if st:
+            r["_like"] = st
+            if "center_on" not in raw and "center" not in raw:
+                r["center_on"] = raw["like"]
+            if "max_size" not in raw and "max_size" not in st_def:      # as large as the source characters, no larger; a style's own limit stands
+                r["max_size"] = max(float(r["min_size"]), round(1.25 * st["glyph"], 1))
+            if "font" not in raw and "font" not in st_def:      # a style's face is a choice, not a default
+                r["font"] = st["role"]
+            if "fill" not in raw and "fill" not in st_def and st["light_on_dark"]:
+                r["fill"] = "#fff"
+            b = st["bbox"]
+            r["_src_aspect"] = max(0.05, (b[2] - b[0]) / max(1, b[3] - b[1]))
+            like_note = f"source characters {st['glyph']}px, weight {st['weight_class']}"
+    fpath = find_font(r["font"], job.get("fonts", {}), base_dir)
+    # characters the face cannot draw are replaced for the face that will actually set them (`like` may
+    # have just chosen it)
+    r["text"] = font_safe(str(r.get("text") or ""), fpath)
+    if r.get("lines"):
+        r["lines"] = [font_safe(ln, fpath) for ln in r["lines"]]
+    if r.get("_like"):
+        # "As large as the source characters" has to mean as large to the EYE. A kana fills its
+        # square; a handwriting face set mixed-case at the same nominal size shows letters half
+        # as tall (Patrick Hand: capitals 0.67, lowercase 0.47 of the size, against 0.84 for the
+        # dialogue face), and breaths and asides came out tiny beside the Japanese they replaced.
+        vf = visual_factor(fpath, r.get("caps", True))
+        if vf > 1.04:
+            r["_like"] = {**r["_like"], "glyph": round(r["_like"]["glyph"] * vf, 1)}
+            if "max_size" not in raw and "max_size" not in st_def:
+                r["max_size"] = max(float(r["min_size"]), round(1.25 * r["_like"]["glyph"], 1))
+            like_note += f", x{vf:.2f} for this face (its letters are small for their nominal size)"
+    return r, st_def, fpath, like_note
+
+
+def place_in_shape(r: dict, raw: dict, base_dir: str, page_hw: tuple):
+    """Where in its shape a fitted region goes and how much of it the text may cover. Sets the region's centre
+    and the source lettering's area in `r`; returns (shape mask at page scale, what it is centred on, a note)."""
+    H, W = page_hw
+    mask = shape_mask(r["shape"], (H, W), base_dir)
+    centred_on = None
+    note = ""
+    if r.get("center_on") and not r.get("center"):
+        # put the English where the artist put the Japanese: the centre of the removed lettering
+        cp = r["center_on"]
+        cm = load_mask(cp if os.path.isabs(cp) else os.path.join(base_dir, cp), (H, W))
+        if cm.any():
+            cys, cxs = np.nonzero(cm)
+            r["center"] = [float(cxs.min() + cxs.max()) / 2, float(cys.min() + cys.max()) / 2]
+            centred_on = "source lettering"
+            # In a balloon whose Japanese sat about in the middle, the English goes exactly
+            # in the middle: a block a few pixels off the balloon's centre reads as badly
+            # centred. Text the artist put well off-centre (one lobe of a double balloon,
+            # beside a face), and any place the job names itself, is held where it was.
+            if not raw.get("center_on") and mask.any():
+                mys, mxs = np.nonzero(mask)
+                bw_, bh_ = mxs.max() - mxs.min() + 1, mys.max() - mys.min() + 1
+                if abs(r["center"][0] - mxs.mean()) <= 0.18 * bw_ and abs(r["center"][1] - mys.mean()) <= 0.18 * bh_:
+                    r.pop("center")
+                    centred_on = "the balloon (its source text sat near the middle)"
+    if r.get("_like") and mask.any():
+        from .style import inset
+        ins = inset(r["_like"], mask)
+        # Vertical Japanese leaves wide gaps at the sides that horizontal English cannot
+        # copy without shrinking. Carry over COVERAGE instead: the English block should
+        # take up about as much of the balloon as the source lettering did.
+        # The margin is NOT taken from the source: a short word in a big balloon has wide
+        # gaps all round, and copying them only shrinks the English. Coverage and the
+        # character-size cap are what stop overfilling.
+        b = r["_like"]["bbox"]
+        r["_src_area"] = float((b[2] - b[0]) * (b[3] - b[1]))
+        note = f", source covered {ins['fill_w'] * ins['fill_h']:.0%} of the balloon box"
+    return mask, centred_on, note
+
+
+def cmd_letter(a) -> None:
+    with open(a.job) as f:
+        job = json.load(f)
+    base_dir = os.path.dirname(os.path.abspath(a.job))
+    page = load_rgb(a.image)
+    H, W = page.shape[:2]
+    S = float(a.scale)
+    if S != 1.0:
+        page_out = cv2.resize(page, (int(round(W * S)), int(round(H * S))), interpolation=cv2.INTER_LANCZOS4)
+    else:
+        page_out = page.copy()
+    canvas = Image.fromarray(page_out).convert("RGBA")
+    letters = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    defaults, styles = load_sheet(job, base_dir)
     unknown_styles = []
     only = set(a.only.split(",")) if a.only else None
     report, debug = [], []
@@ -743,7 +847,7 @@ def cmd_letter(a) -> None:
     acronyms = typeface.ACRONYMS | {str(x).upper() for x in job.get("acronyms", [])}
     i_forms: dict = {}          # face file -> which capital I it offers, for the faces that set capitals with an I in them
     i_unmet: set = set()        # faces with no plain-stroke I that were given a word wanting one
-    src_gray = None
+    src: dict = {}              # the source page, read once when a region asks to be set like its source lettering
     for raw in job["regions"]:
         if only and raw["id"] not in only:
             continue
@@ -751,59 +855,15 @@ def cmd_letter(a) -> None:
             report.append({"id": raw["id"], "status": "skipped"})
             continue
         st_key = raw.get("style")
-        st_def = {}
-        if st_key:
-            if st_key in styles:
-                st_def = {k: v for k, v in styles[st_key].items() if k not in ("when", "note", "example")}
-            else:
-                unknown_styles.append((raw["id"], st_key))
-        r = {**defaults, **st_def, **raw}
-        like_note = ""
-        if raw.get("scale_x"):
-            r["_sx"] = float(raw["scale_x"])            # a width given in the job is the width the fit is measured at
-        if raw.get("like"):
-            from .style import measure_style
-            if src_gray is None:
-                sp = job.get("source", "source.png")
-                src_gray = cv2.cvtColor(load_rgb(sp if os.path.isabs(sp) else os.path.join(base_dir, sp)), cv2.COLOR_RGB2GRAY)
-            lp = raw["like"]
-            st = measure_style(src_gray, load_mask(lp if os.path.isabs(lp) else os.path.join(base_dir, lp), (H, W)))
-            if st:
-                r["_like"] = st
-                if "center_on" not in raw and "center" not in raw:
-                    r["center_on"] = raw["like"]
-                if "max_size" not in raw and "max_size" not in st_def:      # as large as the source characters, no larger; a style's own limit stands
-                    r["max_size"] = max(float(r["min_size"]), round(1.25 * st["glyph"], 1))
-                if "font" not in raw and "font" not in st_def:      # a style's face is a choice, not a default
-                    r["font"] = st["role"]
-                if "fill" not in raw and "fill" not in st_def and st["light_on_dark"]:
-                    r["fill"] = "#fff"
-                b = st["bbox"]
-                r["_src_aspect"] = max(0.05, (b[2] - b[0]) / max(1, b[3] - b[1]))
-                like_note = f"source characters {st['glyph']}px, weight {st['weight_class']}"
-        fpath = find_font(r["font"], job.get("fonts", {}), base_dir)
+        r, st_def, fpath, like_note = resolve_region(raw, job, defaults, styles, base_dir, (H, W), src)
+        if st_key and st_key not in styles:
+            unknown_styles.append((raw["id"], st_key))
         faces_used.add(fpath)
         r["_acronyms"] = acronyms
         if r.get("caps", True) and r.get("plain_i", True) and "I" in (r["text"] + " ".join(r.get("lines") or [])).upper():
             form = i_forms[os.path.basename(fpath)] = typeface.capital_i(fpath)
             if form == "crossbar only" and typeface.wants_plain_i(r["text"] + " " + " ".join(r.get("lines") or []), acronyms):
                 i_unmet.add(os.path.basename(fpath))
-        # characters the face cannot draw are replaced for the face that will actually set them (`like` may
-        # have just chosen it)
-        r["text"] = font_safe(r["text"], fpath)
-        if r.get("lines"):
-            r["lines"] = [font_safe(ln, fpath) for ln in r["lines"]]
-        if r.get("_like"):
-            # "As large as the source characters" has to mean as large to the EYE. A kana fills its
-            # square; a handwriting face set mixed-case at the same nominal size shows letters half
-            # as tall (Patrick Hand: capitals 0.67, lowercase 0.47 of the size, against 0.84 for the
-            # dialogue face), and breaths and asides came out tiny beside the Japanese they replaced.
-            vf = visual_factor(fpath, r.get("caps", True))
-            if vf > 1.04:
-                r["_like"] = {**r["_like"], "glyph": round(r["_like"]["glyph"] * vf, 1)}
-                if "max_size" not in raw and "max_size" not in st_def:
-                    r["max_size"] = max(float(r["min_size"]), round(1.25 * r["_like"]["glyph"], 1))
-                like_note += f", x{vf:.2f} for this face (its letters are small for their nominal size)"
         mode = r.get("mode") or ("place" if "size" in raw and "shape" not in raw else "fit")
         if r.get("quad") is not None:
             # Lettering that lies on a surface drawn in perspective (a signboard, a wall, a van's side):
@@ -866,39 +926,9 @@ def cmd_letter(a) -> None:
                                           f" Set it ON the surface: replace \"shape\" with \"quad\": \"auto\" (corners from the source lettering), or use `mt quad` for the board's own corners.")
                 except Exception:  # noqa: BLE001
                     pass
-            mask = shape_mask(r["shape"], (H, W), base_dir)
-            centred_on = None
-            if r.get("center_on") and not r.get("center"):
-                # put the English where the artist put the Japanese: the centre of the removed lettering
-                cp = r["center_on"]
-                cm = load_mask(cp if os.path.isabs(cp) else os.path.join(base_dir, cp), (H, W))
-                if cm.any():
-                    cys, cxs = np.nonzero(cm)
-                    r["center"] = [float(cxs.min() + cxs.max()) / 2, float(cys.min() + cys.max()) / 2]
-                    centred_on = "source lettering"
-                    # In a balloon whose Japanese sat about in the middle, the English goes exactly
-                    # in the middle: a block a few pixels off the balloon's centre reads as badly
-                    # centred. Text the artist put well off-centre (one lobe of a double balloon,
-                    # beside a face), and any place the job names itself, is held where it was.
-                    if not raw.get("center_on") and mask.any():
-                        mys, mxs = np.nonzero(mask)
-                        bw_, bh_ = mxs.max() - mxs.min() + 1, mys.max() - mys.min() + 1
-                        if abs(r["center"][0] - mxs.mean()) <= 0.18 * bw_ and abs(r["center"][1] - mys.mean()) <= 0.18 * bh_:
-                            r.pop("center")
-                            centred_on = "the balloon (its source text sat near the middle)"
+            mask, centred_on, cover_note = place_in_shape(r, raw, base_dir, (H, W))
+            like_note += cover_note
             sys_, sxs_ = np.nonzero(mask)
-            if r.get("_like") and len(sxs_):
-                from .style import inset
-                ins = inset(r["_like"], mask)
-                # Vertical Japanese leaves wide gaps at the sides that horizontal English cannot
-                # copy without shrinking. Carry over COVERAGE instead: the English block should
-                # take up about as much of the balloon as the source lettering did.
-                # The margin is NOT taken from the source: a short word in a big balloon has wide
-                # gaps all round, and copying them only shrinks the English. Coverage and the
-                # character-size cap are what stop overfilling.
-                b = r["_like"]["bbox"]
-                r["_src_area"] = float((b[2] - b[0]) * (b[3] - b[1]))
-                like_note += f", source covered {ins['fill_w'] * ins['fill_h']:.0%} of the balloon box"
             shape_c = ((sxs_.min() + sxs_.max()) / 2, (sys_.min() + sys_.max()) / 2) if len(sxs_) else (0, 0)
             shape_wh = ((sxs_.max() - sxs_.min() + 1), (sys_.max() - sys_.min() + 1)) if len(sxs_) else (1, 1)
             # The layout is decided once, at page scale, and then drawn at the output scale.
