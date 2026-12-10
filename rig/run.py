@@ -42,7 +42,7 @@ GLOSSARY_KEYS = ("characters", "terms", "signs", "effects")
 DEFAULTS = {
     "pages": {"dir": "", "only": [], "rights_confirmed": False},
     "run": {"group_pages": 4, "workers": 2, "max_minutes": 150, "min_free_gb": 6.0, "keep_for_review": True,
-            "poll_seconds": 30, "python": "", "max_paid_calls": 0},
+            "poll_seconds": 30, "python": "", "max_paid_calls": 0, "translation_check": 0},
     "agent": {"command": "", "name": ""},
     "series": {"mode": "full", "glossary": "glossary.json", "styles": "styles.json", "notes": "series.md", "brief": "",
                "skill": ""},
@@ -78,6 +78,9 @@ min_free_gb = 6            # no new group is started with less free disk than th
 keep_for_review = true     # keep each page's cleaned plate and raw image replies so a reviewer's fix is free
 max_paid_calls = 0         # stop starting groups once this run's agents have made this many image-model and
                            # reader calls (they cost money); 0 = no cap. Agent tokens are not counted here.
+translation_check = 0      # 0 = off. N = on every Nth page of a chapter (1 = every page) a second model, which should be
+                           # from another family than the page agent, is asked whether the English says what the
+                           # Japanese says: one paid reader call a page, findings go to the reviewer. See docs/review.md
 
 [agent]
 # Started in the group folder, where brief.txt is the whole task. Any agent CLI that takes a prompt and can run
@@ -185,6 +188,8 @@ class Run:
             sys.exit("run.toml has settings this runner does not know: " + ", ".join(unknown))
         if int(self.cfg["run"]["group_pages"]) < 1 or int(self.cfg["run"]["workers"]) < 1:
             sys.exit("[run] group_pages and workers must be at least 1")
+        if not isinstance(self.cfg["run"]["translation_check"], int) or self.cfg["run"]["translation_check"] < 0:
+            sys.exit("[run] translation_check must be 0 (off) or a whole number N: every Nth page of a chapter is checked")
         self.lane = lane
         if lane:
             if lane not in self.lanes:
@@ -297,6 +302,9 @@ class Run:
                 notes = "\nRules particular to this series (they outrank the general brief where the two differ):\n" + text + "\n"
         with open(os.path.join(HERE, "brief-head.txt")) as f:
             head = f.read()
+        every = int(self.cfg["run"]["translation_check"])               # 0 = off; N = every Nth page of the chapter
+        check = [os.path.basename(d) for i, d in enumerate(folders, g["first"]) if every and i % every == 0]
+        head = re.sub(r"(?m)^\[translation_check\] (.*\n)", r"\1" if check else "", head)   # that line only when switched on
         with open(body) as f:
             body = f.read()
         for mark, text in (("<PAGE_FOLDERS>", ", ".join(folders)), ("<PAGE_FOLDER>", "each page folder listed above"),
@@ -304,7 +312,7 @@ class Run:
             body = body.replace(f"`{mark}`", text).replace(mark, text)
         head = head.format(n=len(folders), g=self.gdir(g), folders=", ".join(folders), first=g["first"], last=g["last"], total=g["total"],
                            chapter=g["chapter"], skill=self.skill, w=w, h=h, k=k, minsize=int(round(8 * k)), gscale=round(min(1.0, 1400.0 / h), 2),
-                           gstep=int(round(100 * k / 50.0)) * 50 or 100, mode=mode, series="@@SERIES@@", odd="@@ODD@@")
+                           gstep=int(round(100 * k / 50.0)) * 50 or 100, mode=mode, series="@@SERIES@@", odd="@@ODD@@", check_pages=", ".join(check))
         odd = (" NOT EVERY PAGE IS THAT SIZE: " + "; ".join(odd) + ". A wide page may be a double-page spread: letter it as one image.") if odd else ""
         return head.replace("@@SERIES@@", notes).replace("@@ODD@@", odd) + body
 

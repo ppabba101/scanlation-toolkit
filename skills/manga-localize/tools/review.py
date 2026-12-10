@@ -59,6 +59,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from mtlib.letter import shape_mask  # noqa: E402
+from mtlib.judge import review_flags as translation_flags  # noqa: E402
 
 KINDS = {
     "wording": "the English is wrong or reads badly",
@@ -228,6 +229,7 @@ class Review:
             flags += [{"kind": "wording", "by": "text", "region": rid, "say": "Japanese characters in the English"}
                       for rid, r in regs.items() if r.get("typeset") and CJK.search(r.get("en") or "")]
             flags += text.get(p["id"], [])
+            flags += translation_flags(os.path.join(self.at(p, "dir"), "work", "translation-check.json"), regs)   # `mt secondread --translation`
             for f in flags:
                 reg = regs.get(f.get("region") or "")
                 box = f.get("box") if is_box(f.get("box")) else (reg or {}).get("box")

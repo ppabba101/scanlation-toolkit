@@ -1,5 +1,5 @@
-"""`mt secondread --translation`: a second model checks the English against the Japanese. Drawn pages and a stand-in
-reader on 127.0.0.1 only: no model, no paid call."""
+"""`mt secondread --translation`: a second model checks the English against the Japanese, and what it finds reaches
+the reviewer as questions. Drawn pages and a stand-in reader on 127.0.0.1 only: no model, no paid call."""
 import argparse
 import base64
 import io
@@ -17,8 +17,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(ROOT, "skills", "manga-localize", "tools")
 sys.path.insert(0, TOOLS)
 sys.path.insert(0, os.path.join(ROOT, "examples"))
+sys.path.insert(0, os.path.join(ROOT, "rig"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+import review  # noqa: E402
+import run as rig  # noqa: E402
 from demo_pages import make_page  # noqa: E402
 from mtlib import judge  # noqa: E402
+from test_runner import make_run  # noqa: E402
 
 POLARITY = {"region": "b2", "category": "polarity", "reason": "The Japanese says he is late; the English denies it.",
             "evidence": "遅い has no negative ending, and the speaker is pointing at the clock."}
@@ -263,3 +268,102 @@ def test_the_command_line_reaches_it_and_says_what_it_is(page, reader):
     assert r.returncode == 0 and "1 finding(s) kept" in r.stdout, r.stdout + r.stderr
     r = subprocess.run(mt + ["source.png", "--translation", "--out", "work/t.json"], cwd=page, capture_output=True, text=True)
     assert r.returncode == 2 and "--inventory" in r.stderr and len(reader.posts) == 1
+
+
+# ---- the reviewer
+
+def test_findings_reach_the_reviewer_as_proposed_notes_showing_category_and_reason(page, reader, tmp_path):
+    reader.says(POLARITY, SPEAKER)
+    check(page)
+    rv = review.Review(str(tmp_path / "run"))
+    assert rv.index([str(page)]) == (1, 2) and rv.index([])[1] == 0
+    notes = {n["region"]: n for n in rv.notes().values()}
+    n = notes["b2"]
+    assert n["status"] == "proposed" and n["by"] == "check:translation" and n["kind"] == "wording" and n["box"] == [330, 420, 570, 600]
+    assert n["say"] == "polarity: " + POLARITY["reason"] + " Seen: " + POLARITY["evidence"]
+    assert notes["b1"]["say"].startswith("speaker: ")
+    shown = rv.page_state("ch1/p001")["notes"]                      # what the viewer draws
+    assert {(x["status"], x["say"].split(":")[0]) for x in shown} == {("proposed", "polarity"), ("proposed", "speaker")}
+    listed = subprocess.run([sys.executable, os.path.join(TOOLS, "review.py"), "list", rv.root], capture_output=True, text=True).stdout
+    assert "polarity: The Japanese says he is late" in listed
+    # confirmed against dismissed is recorded per note: that is what will measure the false-alarm rate
+    rv.status(n["id"], "open")
+    rv.drop(notes["b1"]["id"])
+    assert rv.note(n["id"])["status"] == "open" and rv.note(notes["b1"]["id"])["status"] == "dismissed" and rv.index([])[1] == 0
+
+
+def test_a_clean_page_files_nothing_and_an_unread_reply_files_one_note_saying_so(page, reader, tmp_path):
+    check(page)
+    rv = review.Review(str(tmp_path / "run"))
+    assert rv.index([str(page)]) == (1, 0)
+    reader.content = "I found no problems on this page."
+    with pytest.raises(SystemExit):
+        check(page)
+    assert rv.index([])[1] == 1
+    n = next(iter(rv.notes().values()))
+    assert n["status"] == "proposed" and n.get("whole_page") and "has NOT been checked" in n["say"]
+
+
+def test_nothing_the_reader_wrote_can_be_applied_and_a_name_is_filed_as_a_term(page, reader, tmp_path):
+    rewrite = "KOUSAKU IS LATE AGAIN, AS ALWAYS"
+    json.dump({"characters": [{"ja": "耕作", "en": "Kosaku"}]}, open(tmp_path / "ch1" / "glossary.json", "w"), ensure_ascii=False)
+    reader.says({**POLARITY, "rewrite": rewrite, "replace": rewrite},
+                {"region": "b2", "category": "name", "reason": "The glossary spells the name another way.", "evidence": "耕作 in the Japanese."})
+    check(page)
+    rv = review.Review(str(tmp_path / "run"))
+    rv.index([str(page)])
+    notes = sorted(rv.notes().values(), key=lambda n: n["kind"])
+    assert [n["kind"] for n in notes] == ["term", "wording"]
+    reg = rv.regions(rv.page("ch1/p001"))["b2"]
+    for n in notes:
+        assert "replace" not in n and rewrite not in json.dumps(n) and rv.lane(n, reg) == "agent", "a question, not a free re-set"
+
+
+def test_a_finding_about_a_line_reworded_since_is_not_filed(page, reader, tmp_path):
+    reader.says(POLARITY, SPEAKER)
+    check(page)
+    job = json.load(open(page / "job.json"))
+    job["regions"][1]["text"] = "KOUSAKU IS LATE"                       # as a reviewer's accepted fix leaves it
+    json.dump(job, open(page / "job.json", "w"), ensure_ascii=False)
+    rv = review.Review(str(tmp_path / "run"))
+    assert rv.index([str(page)])[1] == 1
+    assert [n["region"] for n in rv.notes().values()] == ["b1"]
+
+
+def test_a_findings_file_written_by_hand_cannot_carry_wording_or_a_new_category(page, tmp_path):
+    os.makedirs(page / "work", exist_ok=True)
+    json.dump({"findings": [{"region": "b1", "category": "style", "reason": "r", "evidence": "e", "en": "HELLO THERE"},
+                            {"region": "b1", "category": "added", "reason": "r", "evidence": "e", "en": "HELLO THERE", "replace": "HI"}]},
+              open(page / "work" / "translation-check.json", "w"))
+    rv = review.Review(str(tmp_path / "run"))
+    assert rv.index([str(page)])[1] == 1
+    n = next(iter(rv.notes().values()))
+    assert n["say"] == "added: r Seen: e" and "replace" not in n
+
+
+# ---- the runner
+
+def brief_of(root, group=0):
+    r = rig.Run(str(root))
+    g = r.queue()[group]
+    r.stage(g)
+    return open(os.path.join(r.gdir(g), "brief.txt")).read()
+
+
+def test_the_brief_asks_for_the_check_only_when_the_operator_switched_it_on(tmp_path):
+    off = brief_of(make_run(tmp_path / "off", chapters=(("ch1", 5),)))
+    assert "TRANSLATION CHECK" not in off and "--translation" not in off and "[translation_check]" not in off
+    every = brief_of(make_run(tmp_path / "all", chapters=(("ch1", 5),), translation_check=1))
+    line = next(ln for ln in every.splitlines() if "TRANSLATION CHECK" in ln)
+    assert "FOR: p001, p002, p003, p004." in line and line.startswith("- ") and "[translation_check]" not in every
+    assert "./mt secondread source.png --translation --inventory inventory.json --out work/translation-check.json" in line
+    root = make_run(tmp_path / "third", chapters=(("ch1", 7),), translation_check=3)
+    assert "FOR: p003." in brief_of(root, 0) and "FOR: p006." in brief_of(root, 1)
+    root = make_run(tmp_path / "none-here", chapters=(("ch1", 4),), translation_check=5)
+    assert "TRANSLATION CHECK" not in brief_of(root), "a group with no sampled page is told nothing"
+
+
+def test_a_bad_setting_for_the_check_is_refused(tmp_path):
+    root = make_run(tmp_path, chapters=(("ch1", 1),), translation_check="0.25")
+    with pytest.raises(SystemExit, match="translation_check"):
+        rig.Run(str(root))

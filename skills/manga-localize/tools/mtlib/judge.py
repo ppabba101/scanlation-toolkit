@@ -312,6 +312,32 @@ def sift(raw: list, lines: dict, glossary: bool = True) -> tuple[list, dict, lis
     return kept, dropped, extra
 
 
+def review_flags(path: str, regions: dict) -> list:
+    """What `review.py index` files as proposed notes from a page's work/translation-check.json. Each is a question
+    carrying the category and the reason, never wording: there is nothing in it to apply. A finding about a line
+    that has been reworded since it was judged is about English no longer on the page, and is left out."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    if data.get("error"):
+        return [{"kind": "other", "by": "translation",
+                 "say": "the translation check was run on this page and gave no usable answer, so the page has NOT been checked: " + _flat(data["error"])[:200]}]
+    flags = []
+    for f in data.get("findings") if isinstance(data.get("findings"), list) else []:
+        if not isinstance(f, dict) or f.get("category") not in CATEGORIES or not isinstance(f.get("region"), str):
+            continue
+        reg = regions.get(f["region"])
+        if reg is not None and _flat(reg.get("en")) != _flat(f.get("en")):
+            continue
+        flags.append({"kind": "term" if f["category"] == "name" else "wording", "by": "translation", "region": f["region"],
+                      "say": f"{f['category']}: {_flat(f.get('reason'))} Seen: {_flat(f.get('evidence'))}"})
+    return flags
+
+
 def cmd_translation(a) -> None:
     if not a.inventory:
         die("--translation needs --inventory inventory.json: the lines to check are read from it. NO paid call was made")
