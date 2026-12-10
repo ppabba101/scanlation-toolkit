@@ -88,7 +88,7 @@ by expanding a variable.
 | | `letter --job` | typeset dialogue from `job.json` |
 | check | `diff a b --allow` | did anything change outside the masks you declared |
 | | `check` | old lettering left behind, art whited out, blank patches where art should continue |
-| | `lint job.json` | faults in the English that a rule can name: punctuation, spacing, forced breaks, dropped figures |
+| | `lint job.json --page final.png` | faults a rule can name, in the English (punctuation, spacing, forced breaks, dropped figures) and in the set lettering (overlap, on the outline, squeezed, tight lines, uneven sizes) |
 | | `sfxstyle` | does a new effect match the one it replaces: footprint, fill, stroke weight |
 | | `secondread`, `readback` | what another model family sees on the page; whether an English effect reads in English order |
 | | `stylecheck CHAPTER` | which style or face each page of a chapter used, and where pages disagree |
@@ -362,8 +362,8 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    the one-restore rule; art that carries on, or the outline of your own new effect, is
    noted in one line of the report.
 
-   **Lint, with no model.** `lint job.json --json work/lint.json` reads the English in the
-   job file and lists what breaks a lettering convention, each with the region, the
+   **Lint, with no model.** `lint job.json --page final.png --json work/lint.json` reads
+   the English in the job file and measures the set lettering. In the text it lists what breaks a lettering convention, each with the region, the
    line and why: an ellipsis that is not three dots, a dash of the wrong length or two
    ways of writing a dash on one page, `!?` for `?!`, double spaces and a space before
    punctuation, THE THE, a quotation mark or bracket with no partner, a forced line
@@ -377,6 +377,21 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    effects and drawn text are read for leaked markup only. `--dash double` or `--dash
    em` states the series' one way of writing a dash; spelling runs only where the
    optional word list is installed (the tool says when it was skipped).
+
+   With `--page` it also measures where the typesetter's blocks ended up, from
+   `final.png.letter.json`, `work/letters.png` and the interiors under `masks/`:
+   `text-overlap` (two typeset blocks lie on each other), `crosses-outline` (lettering
+   outside its balloon's interior, or within 2 px of its edge at a page 1170 px high),
+   `squeezed` (set narrower than 90% of its width), `tight-leading` (the gap between
+   lines under a quarter of a capital's height), and as questions `size-spread` (the
+   page's dialogue in one face differs by more than 1.5 times, every block listed) and
+   `low-contrast` (lettering with no outline on a ground almost its own colour; it says
+   nothing about lettering over screentone, which you judge by eye). Each prints its
+   numbers and the box to look at. The fix is always in the job: shorter wording, a
+   `text_short`, other breaks, a smaller size, `"fill": "auto"` or a thin outline; never a
+   box behind the text. Sound effects lie over art on purpose and are measured for
+   `squeezed` only. The limits are starting values tried on drawn pages: a finding is
+   something to look at, like a `check` blob.
 3. Zoom every region yourself at 3–4×. Do not judge at 1×.
 4. **Second read of the finished page.** `mt secondread final.png --out
    work/secondread-final.json` lists only non-English lettering still showing. Crop

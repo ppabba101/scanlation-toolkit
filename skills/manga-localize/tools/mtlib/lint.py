@@ -30,6 +30,14 @@ RULES = {
     "number-missing": "a figure in the Japanese with no figure in the English (a question)",
     "spelling": "a word that is in no word list (a question; needs the optional word list)",
 }
+LAYOUT_RULES = {
+    "text-overlap": "two blocks of typeset lettering lie on each other",
+    "crosses-outline": "lettering reaches or passes the outline of its own balloon",
+    "squeezed": "lettering set narrower than 90% of its width",
+    "tight-leading": "lines set so close that they run together",
+    "size-spread": "dialogue sizes on the page that differ by more than half again, listed by region (a question)",
+    "low-contrast": "lettering with no outline on a ground almost its own colour (a question)",
+}
 QUESTIONS = {"length-ratio", "number-missing", "spelling"}
 
 # faces that set sound effects: a region set in one of these is lettering an effect, not prose
@@ -501,18 +509,40 @@ def cmd_lint(a) -> None:
         skipped["name-split"] = "no glossary: give the series glossary with --glossary"
     findings = text_findings(job, inventory, glossary, a.dash, known, suggest)
     n_lines = len(rows(job, inventory))
+    measured = ""
+    if a.page:
+        # the finished lettering: where the set blocks ended up, from the typesetter's report and the page
+        from . import lintlayout
+        from .common import load_rgb
+        lt_path = a.letter or a.page + ".letter.json"
+        report = _load(lt_path)
+        if not isinstance(report, dict) or not isinstance(report.get("regions"), list):
+            die(f"{lt_path} is not the typesetter's report: `letter --out PAGE` writes PAGE.letter.json beside the page; give it with --letter")
+        page = load_rgb(a.page)
+        layer = a.layer or os.path.join(base, "work", "letters.png")
+        under = report.get("image")
+        if under and not os.path.exists(under):                 # the folder was moved since the page was lettered
+            under = os.path.join(base, os.path.basename(under))
+        ink, source = lintlayout.lettering_mask(page, layer, under)
+        if ink is None:
+            skipped["lettering pixels"] = source + "; blocks are placed from the report alone, which is less exact"
+        found = lintlayout.layout_findings(report, job, base, page, ink, inventory, glossary_names(glossary)[0], a.masks)
+        findings += found
+        n_set = sum(isinstance(r, dict) and r.get("status") == "set" for r in report["regions"])
+        measured = f"; {n_set} set block(s) measured" + (f" on {source}" if ink is not None else "")
     print_findings(findings)
     errors = sum(f["level"] == "error" for f in findings)
     questions = len(findings) - errors
     for rule, why in skipped.items():
         print(f"  not run: {rule} ({why})")
-    print(f"lint: {n_lines} line(s) of English read; {errors} finding(s) to correct, {questions} question(s) to look at"
+    print(f"lint: {n_lines} line(s) of English read{measured}; {errors} finding(s) to correct, {questions} question(s) to look at"
           + (f"; spelling against {source}" if known else "")
           + ("" if errors or questions else " -> clean")
-          + (". Correct each line marked ! in job.json and re-run `letter`; a ? may be right as it stands, so read the line beside its Japanese."
-             if errors or questions else ""))
+          + (". Correct each line marked ! in job.json and re-run `letter`; a ? may be right as it stands, so look at it "
+             "(a line beside its Japanese, a block at 3x) before changing anything." if errors or questions else "")
+          + ("" if a.page else "\n      the finished lettering was not measured: add --page final.png"))
     if a.json:
-        write_json({"job": os.path.abspath(a.job), "lines": n_lines, "errors": errors, "questions": questions, "skipped": skipped,
+        write_json({"job": os.path.abspath(a.job), "page": os.path.abspath(a.page) if a.page else None, "lines": n_lines, "errors": errors, "questions": questions, "skipped": skipped,
                     "findings": findings}, a.json)
     if errors:
         raise SystemExit(1)

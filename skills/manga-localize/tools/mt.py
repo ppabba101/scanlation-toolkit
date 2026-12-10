@@ -266,8 +266,11 @@ def main() -> None:
                        description="Reads the English in a page's job file and lists what breaks a lettering convention (!) and what\n"
                                    "only deserves a look (?). It changes nothing: correct job.json and run `letter` again.\n"
                                    "Sound effects and drawn text are read for leaked markup only.\n\n"
-                                   "example:  mt lint job.json --glossary ../glossary.json --json work/lint.json\n\nrules:\n"
-                                   + "\n".join(f"  {k:<19} {v}" for k, v in lint.RULES.items()),
+                                   "With --page it also measures the finished lettering from the typesetter's report and the page.\n\n"
+                                   "example:  mt lint job.json --page final.png --json work/lint.json\n\nrules for the text:\n"
+                                   + "\n".join(f"  {k:<19} {v}" for k, v in lint.RULES.items())
+                                   + "\nrules for the finished lettering (--page):\n"
+                                   + "\n".join(f"  {k:<19} {v}" for k, v in lint.LAYOUT_RULES.items()),
                        epilog="Exit status 1 when a line marked ! was found; questions alone leave it 0.")
     s.add_argument("job", help="the page's job.json")
     s.add_argument("--inventory", help="inventory.json: says which regions are effects or drawn text, and gives the Japanese where the job has none (default: the one beside the job)")
@@ -275,6 +278,10 @@ def main() -> None:
     s.add_argument("--dash", choices=["double", "em"], help="how this series writes a dash: two hyphens, or the dash character. Without it only a wrong length and a page that mixes the two are reported")
     s.add_argument("--words", action="append", help="a word list for the spelling rule, one word a line (repeatable); default: pyspellchecker when it is installed")
     s.add_argument("--no-spell", action="store_true", help="do not run the spelling rule")
+    s.add_argument("--page", help="the finished page: also measure the set lettering (blocks that overlap, lettering on its balloon's outline, squeezed type, tight lines, sizes that differ)")
+    s.add_argument("--letter", help="the typesetter's report for that page (default: PAGE.letter.json)")
+    s.add_argument("--layer", help="the lettering layer `letter --layer-out` wrote (default: work/letters.png beside the job)")
+    s.add_argument("--masks", help="folder of balloon interiors, <region id>.int.png (default: masks/ beside the job)")
     s.add_argument("--json", help="write the findings here (work/lint.json is where the review tool looks)")
     s.set_defaults(fn=lint.cmd_lint)
 
