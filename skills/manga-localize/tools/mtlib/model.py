@@ -622,10 +622,12 @@ def composite_shapes(page: np.ndarray, result_crop: np.ndarray, box, hull_full: 
     return out, full, comps, 0
 
 
-def _letters_preview(result_crop, labels_mask_full, comps, box, path):
-    from .view import _font, ruler_view
+def _letters_preview(result_crop, labels_mask_full, comps, box, path, a=None):
+    from . import budget
+    from .view import _font, ruler_view, save_view
     x0, y0, x1, y1 = box
-    scale = max(1.0, min(6.0, round(900 / max(x1 - x0, y1 - y0), 1)))
+    fit = budget.fit(a, x1 - x0, y1 - y0, max(1.0, min(6.0, round(900 / max(x1 - x0, y1 - y0), 1))))
+    scale = fit.scale
     view = ruler_view(tint(result_crop, labels_mask_full[y0:y1, x0:x1], (40, 170, 70), 0.45), x0, y0, scale, None, False)
     d = ImageDraw.Draw(view)
     f = _font(13)
@@ -633,7 +635,7 @@ def _letters_preview(result_crop, labels_mask_full, comps, box, path):
         col = (0, 110, 0) if c["kept"] else (200, 30, 30)
         d.text((40 + (c["cx"] - x0) * scale - 4, 18 + (c["cy"] - y0) * scale - 6), str(c["id"]), fill=col, font=f,
                stroke_width=2, stroke_fill=(255, 255, 255))
-    view.save(path)
+    save_view(view, path, fit)
 
 
 def composite(page: np.ndarray, result_crop: np.ndarray, box, editable: np.ndarray, mode: str,
@@ -878,7 +880,7 @@ def cmd_edit(a) -> None:
             letters_path = os.path.join(a.work, f"{tag}.v{i}.letters.png") if a.n > 1 else os.path.join(a.work, f"{tag}.letters.png")
             save_mask(letters, letters_path)
             prev = letters_path.replace(".letters.png", ".letters.preview.png")
-            _letters_preview(res_small, letters, comps, box, prev)
+            _letters_preview(res_small, letters, comps, box, prev, a)
             kept = [c for c in comps if c["kept"]]
             over = int((letters & ~editable).sum())
             runs_off = [c["id"] for c in kept if c["edge"]]

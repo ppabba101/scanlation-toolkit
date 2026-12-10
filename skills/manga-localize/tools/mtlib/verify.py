@@ -43,6 +43,10 @@ def cmd_diff(a) -> None:
         heat[outside] = (230, 30, 30)
         save_rgb(heat, a.heat)
         print(f"heatmap (green = changed inside masks, red = changed outside) -> {a.heat}")
+        from . import budget
+        note = budget.over_budget_note(a.heat, heat.shape[1], heat.shape[0], a)
+        if note:
+            print(note)
     if a.json:
         write_json(res, a.json)
     if outside.any() and a.allow:
@@ -359,10 +363,14 @@ def cmd_sfxdescribe(a) -> None:
     x1, y1 = min(gs.shape[1], int(xs.max()) + 13), min(gs.shape[0], int(ys.max()) + 13)
     z = max(2.0, min(6.0, 1400.0 / max(x1 - x0, y1 - y0)))
     view = a.view or os.path.join("views", "sfx-" + os.path.splitext(os.path.basename(a.glyph))[0] + "-zoom.png")
-    os.makedirs(os.path.dirname(os.path.abspath(view)), exist_ok=True)
-    from .view import ruler_view
-    ruler_view(img[y0:y1, x0:x1], x0, y0, z, None, False).save(view)
-    print(f"LOOK at {view} ({z:.0f}x) before you use that sentence, and correct it from what you see:")
+    from . import budget
+    from .view import ruler_view, save_view
+    fit = budget.fit(a, x1 - x0, y1 - y0, z)
+    z = fit.scale
+    save_view(ruler_view(img[y0:y1, x0:x1], x0, y0, z, None, False), view, fit,
+              more="For the 6x look the questions below need, crop one letter or one stroke of the effect: "
+                   "`mt crop SOURCE --box x0,y0,x1,y1 --scale 6`.")
+    print(f"LOOK at {view} ({budget.scale_text(z)}) before you use that sentence, and correct it from what you see:")
     print("  1. Down the MIDDLE of a stroke: ink or paper? (black strokes with a white edge and white strokes with a black outline look alike at 2x)")
     print("  2. INSIDE the letters: paper white, grey dot tone, the background showing through, or black?")
     print("  3. How many separate PARTS is the effect drawn in, and where is each? Every part goes in the hull and in the prompt.")

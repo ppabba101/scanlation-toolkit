@@ -81,7 +81,7 @@ by expanding a variable.
 | | `fill --mask` | flat tone (white balloon paper, a black burst) |
 | | `whiten`, `deyellow` | scan grain in an area meant to be white; an uneven paper cast on a colour story page |
 | | `paint --ops` | hand painting: lines, polygons, clone-stamp, restore-from-source |
-| letter | `sfxdescribe` | measures a source effect and saves a 6x view, for the prompt |
+| letter | `sfxdescribe` | measures a source effect and saves a zoomed view (up to 6x), for the prompt |
 | | `edit` | image-model lettering of one sound effect, composited as whole letter components |
 | | `quad --mask / --pts` | the four corners of lettering that lies on a surface in perspective, for a region's `"quad"` |
 | | `style --mask` | measured size and weight of source lettering |
@@ -91,6 +91,22 @@ by expanding a variable.
 | | `sfxstyle` | does a new effect match the one it replaces: footprint, fill, stroke weight |
 | | `secondread`, `readback` | what another model family sees on the page; whether an English effect reads in English order |
 | | `stylecheck CHAPTER` | which style or face each page of a chapter used, and where pages disagree |
+
+**How large a view is.** A picture you open is not always the size it was written: a
+large image is reduced somewhere before a vision model receives it, and nothing says
+so. So every picture these tools write for looking at (`grid`, `crop`, `sheet`, each
+`--preview`) is fitted to a view budget first, and its rulers, ids and numbers are drawn
+afterwards, at full size. Each command prints what it wrote, for example `view 890x1292
+px at 0.424x the page (1 view px = 2.36 page px)`, and a `REDUCED` line when the budget
+made the picture smaller than you asked for. Read that line. At 0.4x a 20 px character
+is 8 px tall: such a view FINDS things, it does not read or judge them. To read or judge,
+crop a smaller box; the `REDUCED` line says how large a box still shows at the scale you
+asked for. Ruler numbers are page pixels at every scale. The budget is `MT_VIEW_MAX` in
+the environment, or `--view-max` on one command: a longest edge in px (`1568`), a pixel
+count (`1.15mp`), both (`1568,1.15mp`, the default) or `none`. The default is a
+conservative stated limit, not a measurement of your model: `docs/views.md`. Masks,
+plates, lettering layers and pages are never resized, and a heat map stays page size
+because it lines up with the page: look at it through `crop`.
 
 ## The loop
 
@@ -164,7 +180,9 @@ game's title on a screen) are translated.
    `--reuse`, which is free. `restore` warns when it is patching a plate.
 3. **Describe, then letter, per effect.** `sfxdescribe SRC --glyph <its stroke mask>
    --box <the crop you will send>` prints the effect's size, stroke thickness and fill
-   and saves a 6x view. OPEN the view and answer its questions from the picture. Fill
+   and saves a zoomed view, saying at what scale. OPEN the view and answer its questions
+   from the picture; if it says the view was REDUCED, crop one letter at 6x as it tells
+   you, because fill and edge cannot be judged below that. Fill
    in `prompts/sfx-replace.txt` (worked prompts for each kind of construction:
    `prompts/sfx-examples.md`), then
 

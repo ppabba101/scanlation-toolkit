@@ -11,6 +11,9 @@ All coordinates are source-page pixels. Boxes are x0,y0,x1,y1. Point lists are
   check     diff, check, stylecheck, sfxstyle, secondread and readback (a vision model)
   setup     doctor (what is installed and reachable; no paid call)
 
+Pictures written for looking at (grid, crop, sheet, every --preview) are fitted to a view budget, MT_VIEW_MAX or
+--view-max, default 1568,1.15mp (longest edge in px, megapixels), and each prints its size and scale: mtlib/budget.py.
+
 Needs: Python 3.11+, pillow, numpy, opencv-python-headless, fonttools. `restore` needs torch or a restore
 backend (MT_RESTORE_BACKEND). `edit`, `secondread` and `readback` make paid calls to an OpenAI-compatible
 endpoint (/images/edits, /chat/completions): MT_IMAGE_BASE_URL and MT_IMAGE_API_KEY, see mtlib/model.py.
@@ -21,7 +24,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from mtlib import balloons, doctor, erase, lama, letter, masks, model, read, style, surface, verify, view  # noqa: E402
+from mtlib import balloons, budget, doctor, erase, lama, letter, masks, model, read, style, surface, verify, view  # noqa: E402
 
 
 def main() -> None:
@@ -260,6 +263,13 @@ def main() -> None:
     s.add_argument("--min-continuity", type=float, default=0.45, help="restored-ink / surrounding-ink ratio below which a region counts as blank")
     s.add_argument("--heat"); s.add_argument("--json")
     s.set_defaults(fn=verify.cmd_check)
+
+    # Every command that writes a picture for looking at fits it to one budget (mtlib/budget.py) and says what it wrote.
+    for name in ("grid", "crop", "sheet", "ink", "flood", "hollowmask", "shape", "balloons", "edit", "quad", "sfxdescribe", "diff"):
+        sub.choices[name].add_argument(
+            "--view-max", metavar="BUDGET",
+            help=f"largest view this command may write: {budget.FORMS}. Default: {budget.ENV} in the environment, else "
+                 f"{budget.DEFAULT}. Views are fitted to it before rulers and labels are drawn. Example: --view-max 2576,3.7mp")
 
     a = p.parse_args()
     if a.cmd == "letter" and not a.dry_run and not a.out:
