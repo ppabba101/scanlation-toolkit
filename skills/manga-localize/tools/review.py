@@ -837,8 +837,25 @@ class Review:
         entry = {"ja": ja or "", "en": norm(en), "was": was, "locked": True, "by": "reviewer"}
         rows = [x for x in gl.setdefault(section, []) if not (isinstance(x, dict) and ((ja_key and re.sub(r"\s+", "", x.get("ja") or "") == ja_key)
                                                                                        or norm(x.get("en")).lower() in [w.lower() for w in was]))]
-        for x in gl[section]:                                       # a renamed character is the same person: the cast sheet stays
-            entry.update({f: x[f] for f in CAST if x not in rows and isinstance(x, dict) and x.get(f) and f not in entry})
+        # The entry this one replaces is the same name or term, renamed: what the rule did not state stays as it was
+        # (its Japanese when --ja was not given, its note, a character's cast sheet, where it came from).
+        gone = [x for x in gl[section] if not any(x is r for r in rows)]
+        for x in gone:
+            entry.update({k: v for k, v in x.items() if k not in ("was", "variants") and v not in (None, "", [], {}) and not entry.get(k)})
+        # Renderings ruled out before stay ruled out, and a spelling that was allowed stays allowed unless this rule
+        # or an earlier one rules it out.
+        low = lambda w: norm(w).lower()                             # noqa: E731
+
+        def words(key, more, barred):
+            got = []
+            for w in [w for x in gone for w in x.get(key) or []] + more:
+                if isinstance(w, str) and norm(w) and low(w) not in barred and low(w) not in [low(g) for g in got]:
+                    got.append(w)
+            return got
+        entry["was"] = words("was", was, {low(en)})
+        variants = words("variants", [], {low(en)} | {low(w) for w in entry["was"]})
+        if variants:
+            entry["variants"] = variants
         gl[section] = rows + [entry]
         dump(gl, gp)
         lock.close()
