@@ -109,6 +109,17 @@ balloon), **leave** (punctuation-only bursts, logos, anything already in Latin l
 with why). Sound effects go under `effects`, each with its `parts` when it is drawn in
 pieces.
 
+Every spoken or thought line may also say whose it is (a chapter run's brief asks for it):
+`speaker` (who says it), `to` (who it is said to; left out for narration and private
+thought) and, when the Japanese sentence leaves its subject out, `subject` (who or what
+the sentence is about: whoever you are making the English subject). Name people as the
+glossary does. Follow the balloon's tail; a tailless or off-panel line is placed by the
+panels either side of it. Where the page does not settle one of the three, write
+`unclear` for it, with the candidates if you have them (`"unclear: the captain or the
+cook"`), instead of a guess. English with the wrong "he" or "you" in it reads just as
+well, so a guess cannot be caught later; an `unclear` becomes a question the human
+reviewer answers (`review.py index`).
+
 **Lettering or streak?** Compare texture, not shape. Speed lines are thin, ruled and
 clean. A thick mark with the same brush texture as lettering you have already found is
 lettering until you can say what else it is. **One sound is often split into pieces
@@ -125,6 +136,11 @@ Translate from the page: who speaks, what just happened, how loud. Write for the
 space. The English must be correct, natural English in the speaker's voice; a dialect,
 a lisp or a catchphrase stays one. Record source and English for every region in
 `job.json`, including the ones you leave.
+
+A brief from the chapter runner may carry a "Background to this chapter" note: a few
+lines on the pages before yours, so that you know who is on stage and who a "he" or
+"that" points back to. Use it to decide who a line is about. It is not on your pages
+and is never lettered, and where a page plainly shows otherwise the page wins.
 
 Each effect gets a real English effect that fits the action; read them back in panel
 order: they should tell the sequence (catch, then slam), and two effects saying the

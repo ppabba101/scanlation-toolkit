@@ -2,10 +2,12 @@
 """Chapter runner: keeps a fixed number of page agents busy over a folder of chapters, files what they finish,
 and stops by itself. No model watches it.
 
-  run.py init RUN_DIR --pages DIR    make a run folder: run.toml to fill in, an empty glossary, a series notes file
+  run.py init RUN_DIR --pages DIR    make a run folder: run.toml to fill in, an empty glossary, series.md to answer
   run.py run [RUN_DIR] [--lane NAME] work through the queue; safe to stop and start again (state is in queue.json).
                                      --lane: with that [lanes.NAME] agent, stopping by its allowance (see schedule.py)
   run.py status [RUN_DIR]            what is done, running, failed; pace; pages flagged for a look
+  run.py skim [RUN_DIR]              before a run: one agent per chapter, in order, writes the next chapter's
+                                     background note (context/<chapter>.md, given to every group of it); context.py
   run.py requeue [RUN_DIR] ID...     put groups back in the queue (a failed group, or one to be done again)
   touch RUN_DIR/PAUSE                no new group is started; the running ones finish; remove the file to carry on
 
@@ -51,6 +53,7 @@ DEFAULTS = {
     "pack": {"preset": "", "format": "cbz", "series": ""},
     "notify": {"command": ""},
     "schedule": {"stop_at": 95.0, "margin": 1.25, "min_hours_left": 0.75, "end_before_reset_minutes": 45},
+    "context": {"max_words": 150, "skim_command": "", "skim_height": 1400},
 }
 LANE = {"agent": "", "name": "", "usage": "", "rate": 5.0, "workers": 0, "max_window_hours": 16.0, "stop_at": 0.0}
 MODES = {
@@ -93,6 +96,12 @@ mode = "full"              # "full" = dialogue and sound effects; "dialogue" = s
 glossary = "glossary.json" # names, terms, signs and effects every agent must follow; grows from agents' proposals
 styles = "styles.json"     # optional style sheet shared by every group; left out if the file does not exist
 notes = "series.md"        # optional: rules particular to this series, added to every brief
+
+[context]
+max_words = 150            # context/<chapter>.md, when you or `run.py skim` wrote one, is given to every group of
+                           # that chapter as background; only its first max_words words are, and the log says so
+skim_command = ""          # the agent `run.py skim` starts, one per chapter in order; empty = the [agent] command
+skim_height = 1400         # the skim agent gets the pages shrunk to this height in pixels
 
 [restore]
 backend = "local"          # where art is restored: "local", "http" (a GPU box running restore_server.py), "modal",
@@ -294,12 +303,14 @@ class Run:
             sys.exit(f'[series] mode must be one of {", ".join(MODES)}')
         mode, body = MODES[s["mode"]]
         body = self.path(s["brief"]) if s["brief"] else os.path.join(self.skill, "prompts", body)
+        import context
         notes = ""
         if s["notes"] and os.path.exists(self.path(s["notes"])):
             with open(self.path(s["notes"])) as f:
-                text = f.read().strip()
+                text = context.plain(f.read())                      # without its comments: the unanswered questions of the template
             if text:
                 notes = "\nRules particular to this series (they outrank the general brief where the two differ):\n" + text + "\n"
+        notes += context.block(self, g["chapter"])                  # what came before this chapter, when a file says
         with open(os.path.join(HERE, "brief-head.txt")) as f:
             head = f.read()
         every = int(self.cfg["run"]["translation_check"])               # 0 = off; N = every Nth page of the chapter
@@ -512,7 +523,9 @@ class Run:
 
     def merge_glossary(self, gd, gid):
         """Agents' proposals join the series glossary. An entry that exists (whoever wrote it) is never replaced, a
-        rendering the reviewer has ruled out is never taken, and an agent cannot mark its own entry as the reviewer's."""
+        rendering the reviewer has ruled out is never taken, and an agent cannot mark its own entry as the reviewer's.
+        A character's entry that is not locked may gain the cast-sheet fields it lacks (cast.py)."""
+        import cast
         gp = self.path(self.cfg["series"]["glossary"])
         prop = load(os.path.join(gd, "proposals.json"), None)
         if not isinstance(prop, dict):
@@ -529,9 +542,13 @@ class Run:
                 have = {key(x) for x in rows if isinstance(x, dict)}
                 ruled_out = {str(w).lower() for x in rows if isinstance(x, dict) and x.get("locked") for w in x.get("was") or []}
                 for x in prop.get(k) if isinstance(prop.get(k), list) else []:
-                    if not isinstance(x, dict) or key(x) in have or str(x.get("en") or "").lower() in ruled_out:
+                    if not isinstance(x, dict) or str(x.get("en") or "").lower() in ruled_out:
                         continue
-                    rows.append({**{f: v for f, v in x.items() if f not in ("locked", "by", "was")}, "from": gid})
+                    if key(x) in have:
+                        if k == "characters":
+                            new += cast.fill(next(r for r in rows if isinstance(r, dict) and key(r) == key(x)), x, gid, self.say)
+                        continue
+                    rows.append({**{f: v for f, v in x.items() if f not in ("locked", "by", "was") + cast.REVIEWER}, "from": gid})
                     have.add(key(x))
                     new += 1
             if new:
@@ -877,13 +894,14 @@ def init(root, pages):
     if not os.path.exists(os.path.join(root, "glossary.json")):
         dump({k: [] for k in GLOSSARY_KEYS}, os.path.join(root, "glossary.json"))
     notes = os.path.join(root, "series.md")
-    if not os.path.exists(notes):
-        with open(notes, "w") as f:
-            f.write("")
+    if not os.path.exists(notes):                                   # the decisions to make once, as questions in comments:
+        template = os.path.join(REPO, "skills", "manga-localize", "prompts", "series.template.md")   # nothing reaches a brief until answered
+        with open(notes, "w") as f, open(template) as t:
+            f.write(t.read())
     q = Run(root).build()                                           # counted, not saved: the queue is cut when the run first starts,
     print(f"{root}: {len({g['chapter'] for g in q})} chapter(s), {sum(len(g['pages']) for g in q)} pages in {len(q)} groups "
           f"of {DEFAULTS['run']['group_pages']}.")                   # so group_pages and only can still be changed
-    print("Next, in run.toml: confirm [pages] rights_confirmed, set [agent] command. Write the series' own rules in series.md. Then `run.py run " + root + "`.")
+    print("Next, in run.toml: confirm [pages] rights_confirmed, set [agent] command. Answer the questions in series.md (the series' own rules). Then `run.py run " + root + "`.")
 
 
 def main(argv):
@@ -898,6 +916,13 @@ def main(argv):
     if cmd == "requeue":
         root = rest[0] if rest and os.path.exists(os.path.join(rest[0], "run.toml")) else "."
         return Run(root).requeue(rest[1:] if root != "." else rest)
+    if cmd == "skim":
+        import context
+        if rest and rest[0] in ("-h", "--help"):
+            print(context.__doc__)
+            return
+        root = rest[0] if rest and os.path.exists(os.path.join(rest[0], "run.toml")) else "."
+        return context.skim(Run(root), rest[1:] if root != "." else rest)
     if cmd in ("run", "status"):
         lane = None
         for i, x in enumerate(rest):

@@ -1,38 +1,89 @@
-# Brief: skim the series in order
+# Brief: skim one chapter, for the agents who will letter the next
 
-ONE agent, chapters strictly in order. It letters nothing and writes no inventories. Its
-only purpose is to let everything after it run in parallel, each job knowing what came
-before. Method: `SERIES.md` in the skill folder (the folder that holds this `prompts/`
-folder). This brief is a design that has not yet been run on a real series.
+The chapter runner starts this brief (`rig/run.py skim`), once per chapter, in chapter
+order; the marks in angle brackets are filled in by it. It is a design that has been run
+with a stand-in agent in tests and never on a real chapter.
 
-Run folder: `<RUN_FOLDER>` (it holds `glossary.json`, and `synopsis.md` if a bible
-exists). Chapters: `<PAGES_FOLDER>`, one folder of page images per chapter; skim
-`<FROM>` to `<TO>`. The tool is `python <skill folder>/tools/mt.py`.
+## Why you are here
 
-The operator of this run is responsible for having the right to work on these pages.
-The job runs unattended: put doubts in your report instead of asking. Nothing is
-published or committed. You call no model tool: `grid` and `crop` are local.
+A manga is being translated into English by many agents working apart. Each is handed a
+few consecutive pages and knows nothing of the pages before them. Japanese leaves out
+subjects, so an agent that does not know who was in the room picks the wrong "he", "she"
+or "you", and the English still reads well, so nobody notices afterwards.
 
-For each chapter, in order:
+You are the remedy. You read ONE chapter quickly, and you leave a short note that every
+agent lettering the NEXT chapter is given as background. You translate nothing for
+print and letter nothing. One reader does this for each chapter in turn, so the note you
+were given (below) was written by the reader before you, and yours goes to the reader
+after you as well as to the page agents.
 
-1. Look at every page once at grid size (`mt grid PAGE --out <RUN_FOLDER>/skim/views/…`),
-   reading the dialogue. Do not stop for effects, signs or small asides; the page
-   agents do those.
-2. Write `<RUN_FOLDER>/skim/<chapter>.json`:
-   - `synopsis`: at most 150 words: what happens, who appears, who speaks to whom in
-     what tone, and anything a later chapter will call back to (a promise, a nickname
-     coined, a running joke)
-   - `carry_in`: what a reader must already know to translate this chapter's first page
-   - `proposals`: new names and terms in the glossary's own shape, `{"characters":
-     [...], "terms": [...]}` with entries `{"ja", "en", "note"}`, each note giving the
-     page where it first appears
-   - `page_turns`: sentences that run across a page or chapter boundary
-   - `speakers_off_panel`: page and box, and who it is
-3. Do not edit `glossary.json` or `synopsis.md`: one keeper merges your files
-   (`agent-brief-series-bible.md`, job B).
+The operator of this run has confirmed that they have the right to work on these pages,
+and answers for that. The job runs unattended: nobody can answer a question, so a doubt
+goes in your report. Nothing is published or committed. Work only inside the folder
+below, and call no paid tool: you only look at the pages.
 
-Budget: three to five tool calls a chapter. If a chapter needs more, say why and move on.
+## What you have
 
-Report (100 words): chapters skimmed, names proposed, and anything that will be hard to
-translate without the author's later reveal (a character whose gender or name is withheld,
-a pun that pays off later), with chapter and page.
+Folder: `<SKIM_FOLDER>`
+
+- `pages/`: the <N> pages of chapter "<CHAPTER>", in reading order by file name, each
+  read right to left. They are shrunk to at most <HEIGHT> px high: enough to follow who
+  says what, not to read every small aside or sound effect. Do not try to; the page
+  agents read those at full size.
+- `glossary.json`: the series glossary. Where it has a name, use that name.
+- `series.md`, when present: the rules particular to this series.
+
+<BEFORE>
+
+## What to do
+
+Look at every page once, in order, following the dialogue. Then write two files in the
+folder.
+
+1. `carry-in.md`: what an agent starting cold on the first pages of <NEXT> must know.
+   At most <MAX_WORDS> words in all (the runner cuts anything longer at that length),
+   plain English, in these four parts with these labels:
+
+   - `Just happened:` where the story stands as this chapter ends, in two or three
+     sentences. Say who did what to whom by name, because the names are the point.
+   - `On stage:` who is present or in play at the end, by their glossary names, and how
+     they stand to each other (who is senior, who is angry with whom, who has just met).
+   - `Open referents:` what the next pages are likely to point back at without naming:
+     who "he", "she" or "that person" is, which letter "the letter" is, what "that day"
+     was. A sentence left unfinished on the last page goes here too.
+   - `Withheld:` what the story is keeping from the reader as of now: a character whose
+     gender, name or identity is hidden, who did it. The page agents must not give it
+     away in a pronoun. Write "nothing" if nothing is.
+
+   This is a translator's note, not a plot summary. A detail that would not change how
+   any line is put into English does not belong in it; a detail that decides between
+   "he" and "she" does. Carry forward from the note you were given whatever is still
+   open, and drop what this chapter settled.
+
+   Write only what the pages show. Where you could not tell (a speaker off-panel, a face
+   too small at this size), write "unclear" and say what the candidates are. Every agent
+   on the next chapter will take your note as given, so one confident wrong name does
+   more harm than ten admissions of doubt.
+
+2. `proposals.json`, only if you met a name or term the glossary lacks, or learned
+   something about a character that its entry does not say:
+   `{"characters": [], "terms": []}` with entries `{"ja": "<as written on the page>",
+   "en": "<the one English rendering>", "note": "<who or what it is, and the page it
+   first appears on>"}`. A `characters` entry may also carry, one line each and only
+   where this chapter showed it: `"pronoun"` (he, she, they; `withheld` when the story
+   is hiding it, which is never a guess), `"first_person"` (how they say "I" in
+   Japanese, and how that should sound in English), `"speech"` (habits a translator must
+   keep) and `"address"` (what they call other people, honorifics included). You may
+   send these for a character the glossary already has when its entry lacks them. Do
+   not edit `glossary.json`: the runner merges your proposals, never replaces an entry
+   that exists, and never changes a field that is already filled in.
+
+Budget: about one look per page and a handful of tool calls beyond that. A chapter that
+needs more is worth a line in your report, not a longer note.
+
+## Report (at most 100 words)
+
+How many pages you read; names you proposed; anything that will be hard to translate
+without a later reveal (a withheld gender or name, a pun that pays off later), with the
+page; and what you could not make out at this size. Do not quote the pages' text beyond
+single words needed to identify a line.

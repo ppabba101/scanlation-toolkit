@@ -58,6 +58,7 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from mtlib import who  # noqa: E402
 from mtlib.letter import shape_mask  # noqa: E402
 from mtlib.judge import review_flags as translation_flags  # noqa: E402
 
@@ -75,6 +76,7 @@ KINDS = {
 OPEN = ("open", "proposed", "applied", "staged", "needs-info", "failed", "stale")   # still wants someone's attention
 FLAG_KINDS = {"effect-order": "effect"}                           # what a check calls a finding -> the reviewer's kinds
 SECTIONS = ("characters", "terms", "signs", "effects")
+CAST = ("pronoun", "first_person", "speech", "address", "voice", "cast_from")   # a character's typed fields (SERIES.md)
 
 
 def norm(s):
@@ -268,9 +270,9 @@ class Review:
         swept = {(n["page"], n.get("region")) for n in self.notes().values()
                  if str(n.get("by")).startswith("sweep:") and (n["status"] in OPEN or n["status"] == "dismissed")}
 
-        def flag(pid, rid, r, by, say, new=None):
+        def flag(pid, rid, r, by, say, new=None, kind=None):
             if (pid, rid) not in swept:                             # a rule's own sweep already asked about this line
-                out.setdefault(pid, []).append({"kind": ("term" if by == "glossary" else "wording") if r.get("typeset") else "effect",
+                out.setdefault(pid, []).append({"kind": kind or (("term" if by == "glossary" else "wording") if r.get("typeset") else "effect"),
                                                 "by": by, "region": rid, "say": say, "replace": new})
 
         gl = load(self.glossary_path()) or {}
@@ -307,6 +309,10 @@ class Review:
                 for pid, rid, r in rows2 if rows2 is not usual else []:
                     flag(pid, rid, r, "consistency", f'the same Japanese reads "{norm(first[2].get("en"))}" elsewhere (first on {first[0]} {first[1]})',
                          cased(first[2].get("en"), norm(r.get("en"))))
+        worded = {(n["page"], n.get("region")) for n in self.notes().values() if n["status"] == "accepted" and n.get("replace")}
+        for pid, rid, say in who.questions(regs_of, gl.get("characters")):   # an `unclear` speaker, hearer or subject; a pronoun against the cast sheet
+            if (pid, rid) not in worded:                            # (a line a person has since worded is settled)
+                flag(pid, rid, regs_of[pid][rid], "who", say, kind="wording")
         return out
 
     def styles(self, p):
@@ -330,6 +336,7 @@ class Review:
             if isinstance(e.get("id"), str) and is_box(e.get("box")):
                 out[e["id"]] = {"id": e["id"], "box": [int(v) for v in e["box"]], "kind": str(e.get("kind") or e.get("type") or ""),
                                 "ja": e.get("ja") or "", "en": e.get("text") or e.get("en") or e.get("english") or "", "typeset": False,
+                                **{k: norm(e[k]) for k in who.WHO if isinstance(e.get(k), str) and norm(e[k])},
                                 "parts": [[int(v) for v in x["box"]] for x in e.get("parts") or [] if isinstance(x, dict) and is_box(x.get("box"))]}
         rep = {r.get("id"): r for r in (load(os.path.join(d, "final.png.letter.json")) or {}).get("regions", []) if isinstance(r, dict)}
         for r in (load(os.path.join(d, "job.json")) or {}).get("regions", []):
@@ -809,6 +816,8 @@ class Review:
         entry = {"ja": ja or "", "en": norm(en), "was": was, "locked": True, "by": "reviewer"}
         rows = [x for x in gl.setdefault(section, []) if not (isinstance(x, dict) and ((ja_key and re.sub(r"\s+", "", x.get("ja") or "") == ja_key)
                                                                                        or norm(x.get("en")).lower() in [w.lower() for w in was]))]
+        for x in gl[section]:                                       # a renamed character is the same person: the cast sheet stays
+            entry.update({f: x[f] for f in CAST if x not in rows and isinstance(x, dict) and x.get(f) and f not in entry})
         gl[section] = rows + [entry]
         dump(gl, gp)
         lock.close()
