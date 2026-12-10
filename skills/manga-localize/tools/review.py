@@ -845,8 +845,16 @@ class Review:
         fcntl.flock(lock, fcntl.LOCK_EX)
         gl = load(gp) or {k: [] for k in SECTIONS}
         entry = {"ja": ja or "", "en": norm(en), "was": was, "locked": True, "by": "reviewer"}
-        rows = [x for x in gl.setdefault(section, []) if not (isinstance(x, dict) and ((ja_key and re.sub(r"\s+", "", x.get("ja") or "") == ja_key)
-                                                                                       or norm(x.get("en")).lower() in [w.lower() for w in was]))]
+        jak = lambda x: re.sub(r"\s+", "", x.get("ja") or "")     # noqa: E731
+        # An entry that already reads --en is this name too (the same rule again, or another wrong rendering of it),
+        # unless it is written with other Japanese: two people may share an English name.
+        same = [x for x in gl.setdefault(section, []) if isinstance(x, dict) and norm(x.get("en")).lower() == norm(en).lower()
+                and not (ja_key and jak(x) and jak(x) != ja_key)]
+        if not ja_key and len({jak(x) for x in same if jak(x)}) > 1:
+            lock.close()
+            raise Refused(f"{len(same)} entries in {section} read {norm(en)!r} with different Japanese: give --ja to say which one this rule is for")
+        rows = [x for x in gl[section] if not (isinstance(x, dict) and ((ja_key and jak(x) == ja_key) or any(x is y for y in same)
+                                                                       or norm(x.get("en")).lower() in [w.lower() for w in was]))]
         # The entry this one replaces is the same name or term, renamed: what the rule did not state stays as it was
         # (its Japanese when --ja was not given, its note, a character's cast sheet, where it came from).
         gone = [x for x in gl[section] if not any(x is r for r in rows)]

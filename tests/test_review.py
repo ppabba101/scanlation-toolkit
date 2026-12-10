@@ -138,6 +138,30 @@ def test_a_rule_locks_the_glossary_and_finds_the_rendering_on_every_page(rv):
     assert rv.apply(typeset[0]["id"]) == "applied"
 
 
+def test_a_rule_for_a_rendering_already_in_the_glossary_updates_that_entry(rv):
+    """The same rule run twice, or a second wrong rendering of a name, appended a second entry with the same English."""
+    rv.rule("Kosaku", was=["Kousaku"], section="characters")
+    rv.rule("Kosaku", was=["Kousaku"], section="characters")
+    gl = json.load(open(rv.glossary_path()))
+    assert gl["characters"] == [{"ja": "", "en": "Kosaku", "was": ["Kousaku"], "locked": True, "by": "reviewer"}]
+    gl["characters"][0].update({"ja": "耕作", "note": "the farmer's son", "variants": ["KOSAKU-KUN"]})
+    review.dump(gl, rv.glossary_path())
+    rv.rule("kosaku", was=["Kosakku"], section="characters")                # a second wrong rendering, the name typed in lower case
+    gl = json.load(open(rv.glossary_path()))
+    assert gl["characters"] == [{"ja": "耕作", "en": "kosaku", "was": ["Kousaku", "Kosakku"], "locked": True, "by": "reviewer",
+                                 "note": "the farmer's son", "variants": ["KOSAKU-KUN"]}], "one entry per name; what was not asked about stays"
+    # two people with one English name are two entries: --ja says which, and without it the rule is refused
+    gl["characters"].insert(0, {"ja": "幸作", "en": "Kosaku", "note": "another man of the same name"})
+    review.dump(gl, rv.glossary_path())
+    rv.rule("Kosaku", was=["Kosaku-san"], ja="耕作", section="characters")
+    gl = json.load(open(rv.glossary_path()))
+    assert gl["characters"][0] == {"ja": "幸作", "en": "Kosaku", "note": "another man of the same name"} and len(gl["characters"]) == 2
+    assert gl["characters"][1]["was"] == ["Kousaku", "Kosakku", "Kosaku-san"] and gl["characters"][1]["note"] == "the farmer's son"
+    with pytest.raises(review.Refused, match="--ja"):
+        rv.rule("Kosaku", was=["Kosak"], section="characters")
+    assert json.load(open(rv.glossary_path())) == gl, "a refused rule changes nothing"
+
+
 def test_check_findings_become_proposed_notes_once(rv):
     pages = rv.pages()
     pages[0]["flags"] = [{"kind": "effect", "by": "readback", "region": "s1", "say": "reads OTS / OMP by position"}]

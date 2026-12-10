@@ -76,6 +76,8 @@
   dropped. A page cannot be approved while a note on it is unsettled.
 - **A rule fixes a rendering everywhere.** A "term" note locks the rendering in the series glossary and files
   a free note on every page that has it otherwise. Drawn effects that would need image calls are only proposed.
+  A rule for a name the glossary already has (the same English) updates that entry, adding the new wrong rendering
+  and keeping its other fields; where two entries share the English with different Japanese, give `--ja`.
 
 ## The viewer
 
