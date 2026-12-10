@@ -1,0 +1,92 @@
+# Quickstart
+
+## 0. Install and check
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e ".[restore,dev]"
+pytest -q
+python skills/manga-localize/tools/mt.py doctor
+```
+
+`mt doctor` makes no paid call. It lists what is missing: packages, the model endpoint, where art restoration
+will run, and which agent command-line tools it found.
+
+## 1. The review loop, with no manga and no model (two minutes)
+
+```bash
+python examples/demo_pages.py review-demo
+python skills/manga-localize/tools/review.py serve review-demo/run
+```
+
+Three drawn pages open in the browser. Click a balloon, type a new line, press Ctrl/Cmd+Enter: the typesetter
+re-sets that balloon and shows before and after. `y` accepts, `n` rejects, `a` approves the page. Click the small
+"BOOM" and describe a problem: that note is one for an agent (see [review.md](review.md)).
+
+## 2. One real page, with an agent
+
+You need a page you have the right to work on, an agent CLI, and, for sound effects, a model endpoint. Two
+public-domain pages from a 1926 Japanese children's comic are in `examples/sho-chan-1926/` (balloons and captions
+in katakana, colour, no sound effects: a fair first test of dialogue mode, not of effects).
+
+```bash
+mkdir -p work/p001 && python -c "from PIL import Image; Image.open('examples/sho-chan-1926/022.jpg').save('work/p001/source.png')"
+# or your own page: cp /path/to/your/page.png work/p001/source.png
+cat > .env <<'ENV'
+MT_IMAGE_BASE_URL=https://api.openai.com/v1      # or your gateway: docs/gateway.md
+MT_IMAGE_API_KEY=sk-...
+ENV
+```
+
+Give your agent this task (the path form depends on the agent; this is the whole instruction):
+
+> Read `skills/manga-localize/SKILL.md` in full. Then follow `skills/manga-localize/prompts/agent-brief-full-page.md`
+> for the page folder `work/p001`. The tool is `python skills/manga-localize/tools/mt.py`.
+
+For dialogue only (no image model, far cheaper) use `prompts/agent-brief-bubbles.md` and `BUBBLES.md`.
+The agent leaves `final.png`, `job.json`, `inventory.json` and its masks in the page folder. Review it:
+
+```bash
+python skills/manga-localize/tools/review.py index work/run work/p001
+python skills/manga-localize/tools/review.py serve work/run
+```
+
+Expect a full page with several sound effects to take a strong model 30 to 70 minutes and dozens of tool calls
+the first time. That is the method working, not a hang. See [results.md](results.md).
+
+## 3. A chapter or a series, with the runner
+
+Put each chapter's pages in its own folder (file names in reading order), then:
+
+```bash
+python rig/run.py init runs/my-series --pages /path/to/chapters
+$EDITOR runs/my-series/run.toml            # confirm your right to the pages; the agent command; how many agents
+$EDITOR runs/my-series/series.md           # this series' own rules: names, honorifics, tone
+python rig/run.py run runs/my-series       # safe to stop and start again
+python rig/run.py status runs/my-series
+python skills/manga-localize/tools/review.py serve runs/my-series
+```
+
+Start with `workers = 1`, one short chapter (`only = ["ch-001"]`) and a `max_paid_calls` you are comfortable
+with: that cap stops new groups once the run's agents have made that many image-model and reader calls. It does
+not cap what the agents themselves cost. Look at every page of it before starting more: the first chapter
+is where you find what `series.md` and the glossary need to say. Tested agent command lines are in
+[`rig/agent-commands.md`](../rig/agent-commands.md).
+
+What the runner does and does not do:
+
+- It cuts chapters into groups of `group_pages`, keeps `workers` agents busy, files finished pages under `out/`,
+  merges each agent's glossary proposals, and lists pages for review.
+- It stops starting groups on a `PAUSE` file, low disk, the paid-call cap, your own `[stop]` command, or five jobs
+  in a row that end at once with nothing (a broken command, an expired login). It never retries a failed group
+  by itself: `run.py requeue GROUP` (the last attempt's files are set aside under `groups/.old/`, not deleted).
+- It will not start until `rights_confirmed = true` in `run.toml`. Agents run your command unattended with
+  whatever permissions you gave their CLI: run it in a folder, user account or container you are content for an
+  agent to have.
+- It keeps each page's cleaned plate and raw image replies until you approve the page (`review.py prune` drops
+  them), so most corrections cost nothing. Budget roughly 5 MB a page for that; the figure is an estimate.
+
+## 4. Scans first?
+
+Raw scans with grain, yellowing or low resolution letter badly. `skills/scan-clean/SKILL.md` describes the
+cleaning pass. Judge a few pages by eye before cleaning a whole set: clean sources need nothing.

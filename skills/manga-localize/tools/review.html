@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Page review</title>
+<style>
+:root{--bg:#16171a;--panel:#202227;--line:#33363d;--text:#e6e7ea;--dim:#9a9ea8;--accent:#5aa9ff;--ok:#4cc38a;--warn:#f0b34a;--bad:#ef6a6a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,sans-serif;height:100vh;display:grid;grid-template-columns:230px 1fr 380px}
+#side,#panel{background:var(--panel);overflow:auto;padding:10px}#side{border-right:1px solid var(--line)}#panel{border-left:1px solid var(--line)}
+#stage{overflow:auto;display:flex;justify-content:center;align-items:flex-start;padding:10px}
+#wrap{position:relative;display:inline-block}body.zoom #wrap img{max-height:none;max-width:none}body.zoom #stage{justify-content:flex-start}#wrap img{display:block;max-height:calc(100vh - 20px);max-width:100%;user-select:none;-webkit-user-drag:none}
+.box{position:absolute;border:1.5px solid transparent;cursor:pointer}body.boxes .box{border-color:rgba(90,169,255,.55)}.box:hover{border-color:var(--accent)}
+.box.sel{border-color:var(--accent);background:rgba(90,169,255,.12)}.box.has{border-color:var(--warn)}.box.prop{border:1.5px dashed var(--warn)}.box.fixed{border-color:var(--ok)}
+#drag{position:absolute;border:1.5px dashed var(--bad);pointer-events:none;display:none}
+select,input,textarea,button{font:inherit;color:var(--text);background:#2a2d33;border:1px solid var(--line);border-radius:5px;padding:5px 7px}
+textarea{width:100%;resize:vertical}button{cursor:pointer}button.primary{background:var(--accent);color:#06121f;border-color:var(--accent)}
+.pg{padding:3px 6px;border-radius:4px;cursor:pointer;display:flex;justify-content:space-between;gap:6px}.pg:hover{background:#2a2d33}.pg.cur{background:#31445c}
+.dot{font-size:11px;color:var(--dim)}.dot.ok{color:var(--ok)}.dot.n{color:var(--warn)}
+h3{margin:14px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--dim)}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}.chip{padding:3px 8px;border:1px solid var(--line);border-radius:12px;cursor:pointer}.chip.on{background:var(--accent);color:#06121f;border-color:var(--accent)}
+.note{border:1px solid var(--line);border-radius:6px;padding:7px;margin:6px 0}.note .st{font-size:11px;padding:1px 6px;border-radius:9px;background:#3a3d44}
+.st.applied{background:var(--accent);color:#06121f}.st.accepted{background:var(--ok);color:#06121f}.st.failed,.st.stale{background:var(--bad);color:#200}.st.proposed,.st.needs-info{background:var(--warn);color:#201400}
+.ba{display:flex;gap:6px;margin:6px 0}.ba img{max-width:100%;border:1px solid var(--line);background:#fff}.ba div{flex:1;min-width:0;font-size:11px;color:var(--dim)}
+.ja{color:var(--dim);margin:4px 0}.row{display:flex;gap:6px;align-items:center;margin:6px 0;flex-wrap:wrap}.dim{color:var(--dim);font-size:12px}
+#msg{color:var(--warn);min-height:18px;margin-top:6px}kbd{background:#2a2d33;border:1px solid var(--line);border-radius:3px;padding:0 4px;font-size:11px}
+</style></head><body>
+<div id="side">
+  <div class="row"><select id="chapter"></select></div>
+  <div class="row"><label><input type="checkbox" id="risk"> most to look at first</label></div>
+  <div id="progress" class="dim"></div>
+  <div id="pages"></div>
+  <h3>Keys</h3>
+  <div class="dim"><kbd>j</kbd>/<kbd>k</kbd> next / previous page · hold <kbd>space</kbd> the original · <kbd>z</kbd> full size · <kbd>b</kbd> boxes · <kbd>a</kbd> approve and go on · click a region, or drag where there is none · <kbd>1</kbd>–<kbd>9</kbd> kind · <kbd>⌘/Ctrl+Enter</kbd> save · <kbd>y</kbd>/<kbd>n</kbd> accept / reject the first fix shown · <kbd>Y</kbd> accept every free fix on the page · <kbd>Esc</kbd> close</div>
+</div>
+<div id="stage"><div id="wrap"><img id="img" alt=""><div id="drag"></div></div></div>
+<div id="panel">
+  <div class="row"><b id="title"></b><span id="appr" class="dot"></span><button id="approve">Approve page</button></div>
+  <div id="form" style="display:none">
+    <h3>New note <span id="reg" class="dim"></span></h3>
+    <div class="ja" id="ja"></div>
+    <div class="chips" id="kinds"></div>
+    <div id="f-text"><textarea id="replace" rows="3" placeholder="The English you want here (a line break forces that line break). Leave empty to describe the problem below instead."></textarea></div>
+    <div id="f-term" class="row" style="display:none"><input id="was" placeholder="wrong rendering" size="13"> → <input id="en" placeholder="right rendering" size="13"><select id="section"></select></div>
+    <div id="f-size" class="row" style="display:none"><label><input type="radio" name="size" value="bigger"> bigger</label><label><input type="radio" name="size" value="smaller"> smaller</label></div>
+    <div id="f-style" class="row" style="display:none"><select id="style"></select></div>
+    <input id="say" placeholder="a few words (optional when you typed the English)" style="width:100%">
+    <div class="row"><button class="primary" id="save">Save</button><button id="cancel">Cancel</button><span id="cost" class="dim"></span></div>
+  </div>
+  <div id="msg"></div>
+  <h3>Notes on this page</h3>
+  <div id="notes"></div>
+</div>
+<script>
+const $=id=>document.getElementById(id), api=async(p,b)=>{const r=await fetch(p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j};
+let pages=[],kinds={},cur=null,state=null,sel=null,kind='wording',showSrc=false;
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function say(t){$('msg').textContent=t||''}
+async function loadPages(keep){const d=await api('/api/pages');pages=d.pages;kinds=d.kinds;
+  const chs=[...new Set(pages.map(p=>p.chapter))];const c=$('chapter');const was=c.value;c.innerHTML=chs.map(x=>`<option>${esc(x)}</option>`).join('');if(chs.includes(was))c.value=was;
+  $('section').innerHTML=d.sections.map(s=>`<option>${s}</option>`).join('');
+  $('kinds').innerHTML=Object.keys(kinds).map((k,i)=>`<span class="chip" data-k="${k}" title="${esc(kinds[k])}">${i+1} ${k}</span>`).join('');
+  drawList();if(!keep&&list().length)open(list()[0].id)}
+function list(){let l=pages.filter(p=>p.chapter===$('chapter').value);if($('risk').checked)l=[...l].sort((a,b)=>(b.open-a.open)||(a.approved-b.approved));return l}
+function drawList(){const l=list(),all=pages.filter(p=>p.chapter===$('chapter').value);
+  $('progress').textContent=`${all.filter(p=>p.approved).length} of ${all.length} approved · ${all.reduce((s,p)=>s+p.open,0)} notes to settle`;
+  $('pages').innerHTML=l.map(p=>`<div class="pg${cur===p.id?' cur':''}" data-id="${esc(p.id)}"><span>${esc(p.stem)}</span><span class="dot ${p.approved?'ok':p.open?'n':''}">${p.approved?'approved':p.open?p.open+(p.applied?' ('+p.applied+' to judge)':''):p.lapsed?'changed since approval':''}</span></div>`).join('')}
+async function open(id){cur=id;closeForm();state=await api('/api/page?id='+encodeURIComponent(id));showSrc=false;setImg();drawList();draw();
+  const el=document.querySelector('.pg.cur');if(el)el.scrollIntoView({block:'nearest'})}
+const imgUrl=src=>`/img?page=${encodeURIComponent(cur)}&which=${src?'source':'final'}&v=${src?'source':encodeURIComponent(state.page.sha256||Date.now())}`;
+function setImg(){$('img').src=imgUrl(showSrc);if(state.page.has_source&&!showSrc)new Image().src=imgUrl(true)}
+function draw(){const p=state.page;$('title').textContent=p.id;$('appr').textContent=p.approved?'approved':'';$('appr').className='dot '+(p.approved?'ok':'');$('approve').textContent=p.approved?'Withdraw approval':'Approve page';const t=Date.now();
+  drawBoxes();const order={applied:0,'needs-info':1,proposed:2,failed:3,stale:3,open:4,staged:5};
+  const ns=[...state.notes].sort((a,b)=>(order[a.status]??9)-(order[b.status]??9));
+  $('notes').innerHTML=ns.map(n=>{const last=n.history.length?n.history[n.history.length-1]:{},e=n.evidence||{};
+    let h=`<div class="note" data-id="${esc(n.id)}" data-free="${e.by_agent?'':'1'}"><div><span class="st ${esc(n.status)}">${esc(n.status)}</span> <b>${esc(n.id)}</b> ${esc(n.kind)} <span class="dim">${esc(n.region||(n.whole_page?'whole page':''))} · ${n.status==='open'?esc(n.lane):''} ${n.by!=='reviewer'?'· '+esc(n.by):''}</span></div>`;
+    if(n.replace)h+=`<div>${esc(n.replace).replace(/\n/g,'<br>')}</div>`;if(n.say)h+=`<div class="dim">${esc(n.say)}</div>`;
+    if(last.say&&last.say!==n.say)h+=`<div class="dim">${esc(last.by||'')}: ${esc(last.say)}</div>`;
+    if(n.status==='applied'){h+=`<div class="ba"><div>before<img src="/img?note=${esc(n.id)}&which=before&t=${t}"></div><div>after<img src="/img?note=${esc(n.id)}&which=after&t=${t}"></div></div>`;
+      h+=`<div class="dim">${e.size?`set at ${esc(e.size)} px (was ${esc(e.size_was??'?')})`:''} ${esc(e.changed_px??'')} px changed, ${esc(e.outside_px??0)} outside its region ${e.warn?'· '+esc(e.warn):''} ${e.by_agent?'· by an agent; '+esc(e.job_paid_calls??0)+' paid call(s) in its job':''}</div>`;
+      h+=`<div class="row"><button class="primary" data-act="accept">Accept (y)</button><button data-act="reject">Reject (n)</button><button data-act="drop">Drop</button></div>`}
+    else if(n.status==='proposed')h+=`<div class="row"><button data-act="confirm">Confirm</button><button data-act="dismiss">Dismiss</button></div>`;
+    else if(n.status==='staged')h+=`<div class="dim">in agent job ${esc(n.job||'')}</div><div class="row"><button data-act="reopen">Take back</button><button data-act="drop">Drop</button></div>`;
+    else if(n.status==='needs-info')h+=`<div class="row"><button class="primary" data-act="answer">Answer</button><button data-act="drop">Drop</button></div>`;
+    else if(['open','failed','stale'].includes(n.status))h+=`<div class="row">${n.status!=='open'||n.lane==='free'?'<button data-act="apply">Try again</button>':''}<button data-act="drop">Drop</button></div>`;
+    else if(n.status==='accepted'&&e.before)h+=`<div class="row"><button data-act="revert">Undo</button></div>`;
+    return h+'</div>'}).join('')||'<div class="dim">none</div>'}
+function drawBoxes(){document.querySelectorAll('.box').forEach(b=>b.remove());const im=$('img');if(!im.naturalWidth)return;const s=im.clientWidth/im.naturalWidth;
+  const by={};state.notes.forEach(n=>{if(n.region&&!['accepted','dismissed','wontfix'].includes(n.status))by[n.region]=n.status});
+  const add=(b,id,cls)=>{const d=document.createElement('div');d.className='box '+cls;d.dataset.id=id||'';Object.assign(d.style,{left:b[0]*s+'px',top:b[1]*s+'px',width:(b[2]-b[0])*s+'px',height:(b[3]-b[1])*s+'px'});$('wrap').appendChild(d)};
+  [...state.regions].sort((a,b)=>area(b.box)-area(a.box)).forEach(r=>{const cls=(sel&&sel.id===r.id?'sel ':'')+(by[r.id]==='proposed'?'prop':by[r.id]==='applied'?'fixed':by[r.id]?'has':'');(r.parts.length?r.parts:[r.box]).forEach(b=>add(b,r.id,cls))});
+  state.notes.filter(n=>!n.region&&!n.whole_page&&!['accepted','dismissed','wontfix'].includes(n.status)).forEach(n=>add(n.box,'',n.status==='proposed'?'prop':'has'))}
+const area=b=>(b[2]-b[0])*(b[3]-b[1]);
+function pick(region,box){sel=region?{...region}:{id:null,box,typeset:false,en:'',ja:''};$('form').style.display='';$('reg').textContent=region?`${region.id} · ${region.kind||''}${region.typeset?'':' · drawn or unlisted'}`:'unlisted area';
+  $('ja').textContent=region?region.ja:'';$('replace').value=region?region.en:'';$('say').value='';$('was').value='';$('en').value='';
+  $('style').innerHTML=state.styles.map(x=>`<option${region&&region.style===x?' selected':''}>${esc(x)}</option>`).join('');
+  setKind(region?(region.typeset?'wording':'effect'):'japanese-left');drawBoxes();(region&&region.typeset?$('replace'):$('say')).focus()}
+function setKind(k){kind=k;document.querySelectorAll('.chip').forEach(c=>c.classList.toggle('on',c.dataset.k===k));const t=sel&&sel.typeset;
+  $('f-text').style.display=(k==='wording'&&t)?'':'none';$('f-term').style.display=k==='term'?'':'none';$('f-size').style.display=(k==='size'&&t)?'':'none';$('f-style').style.display=(k==='style'&&t&&state.styles.length)?'':'none';cost()}
+function cost(){const t=sel&&sel.typeset,free=t&&((kind==='wording'&&$('replace').value.trim()&&$('replace').value.trim()!==(sel.en||'').trim())||(kind==='size'&&document.querySelector('[name=size]:checked')&&sel.size)||(kind==='style'&&state.styles.length)||(kind==='term'&&$('en').value.trim()));
+  $('cost').textContent=free?'free: re-set at once, no model call':'goes to an agent (may cost image calls)'}
+function closeForm(){sel=null;$('form').style.display='none';if(state)drawBoxes()}
+async function save(){if(!sel||$('save').disabled)return;const b={page:cur,kind,region:sel.id,box:sel.box,say:$('say').value};$('save').disabled=true;try{
+  if(kind==='wording'&&sel.typeset&&$('replace').value.trim()!==(sel.en||'').trim())b.replace=$('replace').value;
+  if(kind==='size'){const c=document.querySelector('[name=size]:checked');if(c)b.size=c.value}
+  if(kind==='style'&&sel.typeset&&state.styles.length)b.style=$('style').value;
+  if(kind==='term'){const en=$('en').value.trim(),was=$('was').value.trim();if(!en){say('type the right rendering');return}
+    const r=await api('/api/rule',{en,was:was?[was]:[],ja:was?'':sel.ja,section:$('section').value,page:cur});say(`rule ${r.rule}: locked. ${r.free} line(s) to re-set (this page's are done; "review.py apply" does the rest), ${r.drawn} drawn effect(s) proposed.`);await refresh();return}
+  if(!b.replace&&!b.size&&!b.style&&!b.say.trim()){say('say what is wrong, or type the English you want');return}
+  const r=await api('/api/note',b);say(r.status==='applied'?`${r.id}: re-set; judge it below`:r.status==='open'?`${r.id}: saved for an agent`:`${r.id}: ${r.status} (see below)`);await refresh()}catch(e){say(e.message)}finally{$('save').disabled=false}}
+async function refresh(){const id=cur;await loadPages(true);await open(id)}
+async function act(id,a){try{let s;if(a==='reject'){s=prompt('What is still wrong? An agent gets these words with the next attempt. (To type a different line yourself, cancel and click the balloon.)');if(s===null)return}
+  if(a==='answer'){s=prompt('Your answer for the agent');if(!s)return;a='reopen'}
+  await api('/api/act',{id,act:a,say:s});say('');await refresh()}catch(e){say(e.message);await refresh()}}
+async function acceptFree(){try{const r=await api('/api/accept-free',{page:cur});say(`accepted ${r.accepted.length} free fix(es)`);await refresh()}catch(e){say(e.message)}}
+async function approve(next){try{const l=list(),i=l.findIndex(p=>p.id===cur),after=l[i+1]&&l[i+1].id;   // chosen before the list is sorted again
+  if(next&&state.page.approved){if(after)open(after);return}
+  await api('/api/verdict',{page:cur,verdict:!next&&state.page.approved?'unapproved':'approved'});say('');await loadPages(true);open(next&&after?after:cur)}catch(e){say(e.message)}}
+function step(d){const l=list(),i=l.findIndex(p=>p.id===cur);if(l[i+d])open(l[i+d].id)}
+$('img').onload=()=>state&&drawBoxes();window.onresize=()=>state&&drawBoxes();
+$('chapter').onchange=()=>{drawList();if(list().length)open(list()[0].id)};$('risk').onchange=drawList;
+$('pages').onclick=e=>{const p=e.target.closest('.pg');if(p)open(p.dataset.id)};
+$('kinds').onclick=e=>{const c=e.target.closest('.chip');if(c)setKind(c.dataset.k)};
+['replace','en'].forEach(i=>$(i).oninput=cost);document.querySelectorAll('[name=size]').forEach(r=>r.onchange=cost);
+$('save').onclick=save;$('cancel').onclick=closeForm;$('approve').onclick=()=>approve(false);
+$('notes').onclick=e=>{const b=e.target.closest('button');if(b)act(b.closest('.note').dataset.id,b.dataset.act)};
+let d0=null;const pos=e=>{const r=$('img').getBoundingClientRect(),s=$('img').naturalWidth/r.width;return[(e.clientX-r.left)*s,(e.clientY-r.top)*s]};
+$('wrap').onmousedown=e=>{if(e.button)return;d0=pos(e);e.preventDefault()};
+$('wrap').onmousemove=e=>{if(!d0)return;const p=pos(e),s=$('img').clientWidth/$('img').naturalWidth,g=$('drag');if(Math.abs(p[0]-d0[0])+Math.abs(p[1]-d0[1])<12)return;
+  Object.assign(g.style,{display:'block',left:Math.min(p[0],d0[0])*s+'px',top:Math.min(p[1],d0[1])*s+'px',width:Math.abs(p[0]-d0[0])*s+'px',height:Math.abs(p[1]-d0[1])*s+'px'})};
+window.onmouseup=e=>{if(!d0)return;const p=pos(e),a=d0;d0=null;$('drag').style.display='none';
+  if(Math.abs(p[0]-a[0])+Math.abs(p[1]-a[1])>=12){pick(null,[Math.min(p[0],a[0]),Math.min(p[1],a[1]),Math.max(p[0],a[0]),Math.max(p[1],a[1])].map(Math.round));return}
+  const pad=$('img').naturalWidth*.01,hit=state.regions.filter(r=>(r.parts.length?r.parts:[r.box]).some(b=>p[0]>=b[0]-pad&&p[0]<=b[2]+pad&&p[1]>=b[1]-pad&&p[1]<=b[3]+pad)).sort((x,y)=>area(x.box)-area(y.box));
+  if(hit.length)pick(hit[0]);else closeForm()};
+document.onkeydown=e=>{const typing=['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
+  if(e.key==='Escape'){closeForm();document.activeElement.blur();return}
+  if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){save();return}
+  if(typing){if(e.key==='Enter'&&document.activeElement.id!=='replace')save();return}
+  if(sel&&/^[1-9]$/.test(e.key)){const k=Object.keys(kinds)[+e.key-1];if(k)setKind(k);return}
+  if(e.key==='j'||e.key==='ArrowRight')step(1);else if(e.key==='k'||e.key==='ArrowLeft')step(-1);
+  else if(e.key==='b')document.body.classList.toggle('boxes');else if(e.key==='z'){document.body.classList.toggle('zoom');drawBoxes()}else if(e.key==='a')approve(true);else if(e.key==='Y')acceptFree();
+  else if(e.key===' '&&!showSrc&&state.page.has_source){showSrc=true;setImg();e.preventDefault()}
+  else if(e.key==='y'||e.key==='n'){const n=state.notes.find(x=>x.status==='applied');if(n)act(n.id,e.key==='y'?'accept':'reject')}};
+document.onkeyup=e=>{if(e.key===' '&&showSrc){showSrc=false;setImg()}};window.onblur=()=>{if(showSrc){showSrc=false;setImg()}};
+loadPages().catch(e=>say(e.message));
+</script></body></html>

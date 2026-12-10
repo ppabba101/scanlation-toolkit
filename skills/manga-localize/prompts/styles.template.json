@@ -1,0 +1,49 @@
+{
+ "note": "Copy to the chapter folder as styles.json. Keys say what the lettering IS. Add styles; never change an existing one.",
+ "fonts": {},
+ "styles": {
+  "speech": {
+   "when": "ordinary balloon text, even strokes",
+   "font": "dialogue"
+  },
+  "raised-voice": {
+   "when": "bolder or larger than ordinary speech, or in a spiky balloon",
+   "font": "shout"
+  },
+  "scream": {
+   "when": "the heaviest type on the page, burst balloon",
+   "font": "heavy"
+  },
+  "thought": {
+   "when": "cloud balloon or bubble tail",
+   "font": "thought"
+  },
+  "narration-box": {
+   "when": "caption boxes that tell the story",
+   "font": "narration"
+  },
+  "aside": {
+   "when": "small handwriting beside a character, on white",
+   "font": "hand",
+   "caps": false
+  },
+  "aside-on-tone": {
+   "when": "small handwriting over screentone or art",
+   "font": "hand",
+   "caps": false,
+   "fill": "auto",
+   "stroke": {
+    "width": 2,
+    "color": "auto"
+   }
+  },
+  "sign": {
+   "when": "printed signs, labels and screens in the scene",
+   "font": "sign"
+  },
+  "narration-mincho": {
+   "when": "narration or a document set in mincho while the speech is gothic (never speech)",
+   "font": "serif"
+  }
+ }
+}

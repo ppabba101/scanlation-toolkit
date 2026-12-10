@@ -1,0 +1,591 @@
+---
+name: manga-localize
+description: Translate and re-letter a manga page by hand, as an agent — read the page, erase the source lettering and restore the art behind it, typeset English dialogue with real fonts, and replace sound effects with English lettering in the artist's own style using an image model. Use when asked to translate, typeset, clean, re-letter or localize a comic or manga page, or to replace SFX.
+---
+
+# Manga localize
+
+You are the letterer. There is no detector and no OCR: you look at the page, decide
+what is lettering, and drive small tools that do exactly what you tell them. Every
+tool takes page-pixel coordinates and writes an image you then look at. Nothing is
+accepted until you have looked at it zoomed in.
+
+Three engines, each used only for what it is good at:
+
+- **LaMa** (an inpainting network) erases lettering and *continues the art behind
+  it*: speed lines, hatching, tone, hair.
+- **An image-editing model** hand-letters what the artist drew by hand, in the style
+  of the page: sound effects, and large hand-drawn shouts and screams inside balloons.
+  Only its letter strokes are kept. It is never trusted to restore art or to translate.
+- **Real fonts** set dialogue that is printed type in the source, so it is verbatim by
+  construction. Small handwritten asides are set in a handwriting face too.
+
+**Match the medium.** Look at how each piece of text was made. Printed type gets a
+font. Large lettering drawn by hand, however it is enclosed, gets drawn. Typesetting a
+hand-drawn scream in a font is as wrong as leaving it in Japanese.
+
+**The one rule with no exception: no box, plate or panel is ever drawn behind lettering
+to make it fit.** Filling a balloon the artist drew and erasing lettering under a mask
+are the method; a new container is not. English that does not fit is shortened, and if
+it still does not fit the region is reported for review.
+
+## Rights, and what leaves the machine
+
+The person who runs this is responsible for having the right to work on the pages; the
+tools cannot check it. Nothing is published or committed by any tool. Three tools send
+image data to the model endpoint the operator configured, and each call costs money:
+
+| Tool | Sends | Why |
+|---|---|---|
+| `edit` | a crop of the page round one effect (and a reference crop with `--ref`) | the image model draws the English lettering |
+| `secondread` | the whole page | a model from another family lists the lettering it sees |
+| `readback` | a crop of each finished English effect | the same reader boxes the letters so their order can be judged |
+
+`restore`, and `balloons` when it restores a toned balloon, run LaMa on this machine
+unless the operator set a remote restore backend; then the crops under the mask go to
+that worker. Every other tool is local arithmetic. A crop of a page is the page: keep
+crops, views and results as private as the pages.
+
+## Setup
+
+`mt` below means `python <skill folder>/tools/mt.py`; `mt <command> -h` lists a
+command's options. The chapter runner puts a `./mt` launcher in each page folder;
+working by hand, type the path or make one.
+
+- Install from the repository root: `pip install -e .` (numpy, OpenCV, Pillow), and
+  `pip install -e ".[restore]"` for torch if art is restored on this machine. `mt doctor`
+  says what is missing and makes no paid call.
+- `restore` downloads the LaMa weights once (about 200 MB) to `~/.cache/manga-localize/`.
+  The default is a manga-tuned model; `--model big-lama` is the general one (the two
+  scored about the same on cases with known art). Restoring on another machine:
+  `docs/compute.md`.
+- `edit`, `secondread` and `readback` need an OpenAI-compatible endpoint:
+  `MT_IMAGE_BASE_URL` and `MT_IMAGE_API_KEY` (or `LLM_*`, `OPENAI_*`), in the environment
+  or a `.env` in a folder above the pages. `MT_IMAGE_MODEL` names the image-editing model
+  and `MT_READ_MODEL` the reader; `mt doctor` shows what will be used. `docs/gateway.md`.
+
+One folder per page: `source.png`, `masks/`, `model/`, `work/`, `views/`, `job.json`,
+`inventory.json`, and a `steps.sh` you append every command to, so the page replays
+from the source. Shell examples are POSIX `sh`: repeat a flag by writing it out, not
+by expanding a variable.
+
+| | command | what it is for |
+|---|---|---|
+| look | `grid`, `crop --box [--mask]`, `sheet a b [c]` | coordinates, zooms with rulers, side-by-sides |
+| select | `ink --box` | thresholds ink and **numbers the components**; keep/drop by id. `--min-stroke N` keeps brush strokes and drops thin lines; `--tips N` follows frayed stroke tips |
+| | `hollowmask --seed` | a hollow effect (white bodies in a dark outline), one seed point per body |
+| | `flood --seed`, `shape --like PAGE --poly/--rect/--ellipse/--brush` | a balloon interior or black burst; a mask drawn by hand, with `--add/--sub/--intersect/--erode/--dilate` |
+| | `union` | several masks into one |
+| clean | `balloons --regions` | every balloon in one go: finds lettering and interior, paints out, writes masks and `job.json` (BUBBLES.md) |
+| | `restore --mask` | LaMa: erase under the mask, continue the art |
+| | `fill --mask` | flat tone (white balloon paper, a black burst) |
+| | `whiten`, `deyellow` | scan grain in an area meant to be white; an uneven paper cast on a colour story page |
+| | `paint --ops` | hand painting: lines, polygons, clone-stamp, restore-from-source |
+| letter | `sfxdescribe` | measures a source effect and saves a 6x view, for the prompt |
+| | `edit` | image-model lettering of one sound effect, composited as whole letter components |
+| | `quad --mask / --pts` | the four corners of lettering that lies on a surface in perspective, for a region's `"quad"` |
+| | `style --mask` | measured size and weight of source lettering |
+| | `letter --job` | typeset dialogue from `job.json` |
+| check | `diff a b --allow` | did anything change outside the masks you declared |
+| | `check` | old lettering left behind, art whited out, blank patches where art should continue |
+| | `sfxstyle` | does a new effect match the one it replaces: footprint, fill, stroke weight |
+| | `secondread`, `readback` | what another model family sees on the page; whether an English effect reads in English order |
+| | `stylecheck CHAPTER` | which style or face each page of a chapter used, and where pages disagree |
+
+## The loop
+
+### 1. Read the page — scene first
+Write one line per panel, in reading order, saying what physically happens: who does
+what to whom. Sound effects name actions, so the scene decides how an effect is read.
+
+Then `grid` the page and `crop` every area that might hold lettering, and write
+`inventory.json`: `{"scene": [...], "regions": [...], "effects": [...]}`. Every entry
+has `id`, `kind`, `box` (the lettering itself, x0,y0,x1,y1), `ja`, `text` (the English)
+and what is behind it. Kinds under `regions`: **balloon** (anything with an outline of
+its own), **burst** (light text on a dark shape), **loose** line, **aside** (small
+handwriting), **sign**, **drawn** (large hand-drawn text that is the point of a
+balloon), **leave** (punctuation-only bursts, logos, anything already in Latin letters,
+with why). Sound effects go under `effects`, each with its `parts` when it is drawn in
+pieces.
+
+**Lettering or streak?** Compare texture, not shape. Speed lines are thin, ruled and
+clean. A thick mark with the same brush texture as lettering you have already found is
+lettering until you can say what else it is. **One sound is often split into pieces
+drawn far apart**, strung along the motion: a huge first character in one corner, the
+trailing character across the figure. A lone character that reads as a clipped
+half-sound means the rest is elsewhere in the panel: find it before you translate.
+
+After the inventory, run `mt secondread source.png --inventory inventory.json --out
+work/secondread.json` and look at every box it reports that the inventory lacks. Its
+finding is better than its reading: trust your own eye for what a piece says.
+
+### 2. Translate
+Translate from the page: who speaks, what just happened, how loud. Write for the
+space. The English must be correct, natural English in the speaker's voice; a dialect,
+a lisp or a catchphrase stays one. Record source and English for every region in
+`job.json`, including the ones you leave.
+
+Each effect gets a real English effect that fits the action; read them back in panel
+order: they should tell the sequence (catch, then slam), and two effects saying the
+same thing means one is misread. **Never break an effect word to make it fit.** An
+effect the source drew as ONE column or row is one unbroken English word: for a tall
+narrow source run the word down its long axis (one letter per level), do not stack
+"THU / NK!". Only an effect the source itself drew in parts set APART keeps a split,
+and then break it where it can be said (SLA / SH!, KRA / KOOM), never leaving a piece
+with no vowel (CK!, NK!); parts that touch or sit side by side take the whole word
+across their joint footprint. When the parts are far apart with a figure between, say
+so in your report, because half-words read slowly.
+
+Names: a logo or product name drawn as a piece of design, and any lettering already
+in Latin letters, is left exactly as drawn. A brand or product name is a NAME wherever
+it is spoken or printed: romanise it and record it in the glossary; never turn it into
+the English word it happens to mean. Signs and title cards that carry the story (a
+game's title on a screen) are translated.
+
+### 3. Sound effects
+1. **Stroke mask, per effect.** `ink SRC --box … --min-stroke 5 --tips 12 --dilate 3
+   --preview v.png`. Look at the numbered preview and re-run with `--keep-ids` /
+   `--drop-ids`; cut a stroke free of hair or a burst with `--poly`. Ids belong to one
+   run: any change of box, polygon or threshold renumbers them. A hollow effect
+   (white bodies in a dark outline): `hollowmask SRC --seed "x,y;x,y" --box B --out M
+   --preview P`, one seed per body; it grows each seed through the white of its own
+   body, closes small outline gaps (`--gap`), reports a leak per body and adds the
+   outline. A body that touches the page or box edge is reported as leaked: draw it
+   with `shape --poly`. Thick outline ends stick out past the mask: dilate until the
+   tinted preview covers every stroke.
+2. **Plate: ONE restore.** Build the masks for every effect and every piece of loose
+   text on the page first, `union` them, look at the union tinted over `source.png`
+   (`crop --mask`), and only then `restore <page so far> --mask all.png --out
+   work/plate.png`. Look: the lettering is gone and the lines run on underneath. A
+   surviving tick means the mask missed a tip. **Never restore a plate a second time to
+   tidy leftovers**: the network continues the leftover fragments as art and the area
+   turns into dashed outlines and grey ghosts. Widen the mask and restore again from
+   the pre-restore image with the full union, then re-composite the effects with
+   `--reuse`, which is free. `restore` warns when it is patching a plate.
+3. **Describe, then letter, per effect.** `sfxdescribe SRC --glyph <its stroke mask>
+   --box <the crop you will send>` prints the effect's size, stroke thickness and fill
+   and saves a 6x view. OPEN the view and answer its questions from the picture. Fill
+   in `prompts/sfx-replace.txt` (worked prompts for each kind of construction:
+   `prompts/sfx-examples.md`), then
+
+   `edit SRC --onto <page so far> --box <2-3x the area> --mask hull.png --prompt-file … --grow-to <its stroke mask> --tag s1 --out next.png`
+
+   The model sees the *source* crop, so it copies the lettering style; its new strokes
+   are found as components, taken **whole**, and darkened onto the plate. The hull
+   (`shape --poly`) only says where lettering is expected: nothing is clipped at its
+   edge. `--grow-to` enlarges English that came back smaller than the source. Read the
+   component table and open the preview:
+   - a component that is not a letter (a redrawn bit of art, a leftover stroke) →
+     `--drop-at "x,y"`; one fused to a letter → `--exclude mask.png`. Pick components by
+     a page point (`--keep-at`, `--drop-at`), not by id: ids renumber whenever the
+     plate, the mask or an `--exclude` changes. `--keep-at` keeps ONLY the listed
+     components;
+   - `RUNS OFF THE CROP` → widen `--box` and re-run; wrong word, illegible, wrong
+     style → re-prompt (drop `--reuse`), saying what was wrong; `--n 2` for options;
+   - over dark art add `--halo 3` to keep the light outline the model drew.
+   Re-running with `--reuse` re-composites the saved reply at no cost. Chain: each
+   `edit` takes the previous output as `--onto`.
+4. **Which composite.** Read the fill from a zoom, never from memory or a reduced
+   view: solid black; an outline with a white body; an outline filled with dot tone;
+   white on dark; an outline with the art showing through.
+   - solid ink on a light ground: the default (`letters`); it carries an outlined
+     letter's white body across automatically;
+   - hollow letters over screentone or dark art: `--composite hollow`. It finds the
+     white bodies first, paints them opaque and takes only the outline hugging them.
+     `--clip MASK` cuts the letters where the source effect is cut by a page or panel
+     edge; `--fatten 1-2` / `--thicken 1` redraw a small effect's thin, stair-stepped
+     outline heavier and smooth; `--body tone --tone-box X0,Y0,X1,Y1` (a patch of flat
+     tone in the source) or `--body black`, with `--line` and `--white-edge`, when the
+     source's letters are tone-filled or solid with a white edge. Read the kept/dropped
+     list it prints before reaching for points;
+   - tone-filled or white-edged letters drawn by the model itself: `--composite
+     shapes`, which carries each letter across whole (line, tone body, white edge); a
+     stray is removed with `--exclude`, since touching letters come as one shape;
+   - see-through letters (an outline only): `--no-fill`.
+5. **The footprint is part of the style.** Measure the source effect's whole box,
+   including long-vowel bars, trailing small characters and marks, and make the
+   English cover that ground. A tall effect stays tall. Elongation in the source
+   becomes elongation in the English: a long bar under a character is a drawn-out
+   vowel, so draw the vowel out; do not delete the bar and set a small word where the
+   first character was. If the English ends up under about two-thirds of the source's
+   height or width, it is wrong; re-prompt with the box's proportions.
+6. **English reads in English order, whatever path the Japanese takes.** Japanese
+   effects run top to bottom and right to left, often on a slant from upper right to
+   lower left. Never map English letter for letter onto that path. Cover the same
+   ground with the order turned: one row, left to right; a slant that travels left to
+   right; a column with exactly one letter on each level; or, for an effect in
+   separate parts, the first letters in the upper part and the rest in the lower. Say
+   in the prompt where the FIRST letter sits (the left end, or the top). Never scale
+   lettering by different amounts in width and height: if a reply does not fit, the
+   layout is wrong, not the size.
+7. **Repeats must match.** When one effect recurs across a page, letter the first,
+   get it right, then crop it (`crop <page> --box … --scale 1 --out ref.png`) and pass
+   `--ref ref.png` to every later call, telling the model the second image is a style
+   reference to copy exactly: same letterforms, weight, outline and spelling. Still
+   read the component table: with a reference the model sometimes leaves a source
+   stroke in.
+8. **Prove it matches.** After each effect run
+   `sfxstyle --source SRC --final <page> --glyph <source stroke mask> --letters model/<tag>.letters.png`.
+   It fails on SMALLER (under 80% of the source's span), THICKER, FILL CHANGED and
+   STROKES EVENED OUT. Fix every failure by laying the English out again; a sentence in
+   the report does not clear one.
+9. **Every effect.** A page with effects still in Japanese is not finished. If you
+   run out of budget, say which remain; do not present the page as done.
+
+### 4. Bursts and balloons
+Plain balloons are done in one go by `balloons` (BUBBLES.md). By hand:
+- **Burst**: `ink --polarity light --thresh 110 --poly <text only>` → `fill --color
+  "#000000" --grow 3` (the grow removes ghost halos).
+- **Outline balloon**: `ink --thresh 205` in a box **clear of the outline on every
+  side** → `fill`.
+- **Text over tone or art**: a stroke mask (`ink`, `hollowmask`, the balloon tool),
+  never a box, in the page's one `restore`. A box-shaped mask invents everything
+  inside it as blank; `restore`, `fill` and `check` print a WARNING for a mask that is
+  a solid block instead of strokes.
+- **Large hand-drawn text in a balloon** (a brushed scream filling it): erase it as
+  above, then letter it with `edit` exactly like a sound effect, with the balloon
+  interior as the hull. Afterwards spell the result back letter by letter against the
+  English you asked for. In a balloon more than about twice as tall as wide, stack it
+  one letter per level, each about as tall as a source character.
+- **Small handwritten asides** (a muttered remark beside a character, a whisper along
+  a balloon's edge, a scrawl on the art): typeset, in a `hand` face (FONTS.md), with
+  `"rotate"` for a slant and `"stroke": {"width": 2, "color": "auto"}` over tone. Never
+  the image model: it fails at small handwriting. Every such mark goes in the
+  inventory; none may be left in Japanese.
+- **Interior for typesetting**: `flood --seed`. If its bbox reaches your `--box`, the
+  outline has a gap and it leaked: draw the interior with `shape --poly`.
+
+### 5. Letter
+Write `job.json`, run `letter --dry-run`, clear what it prints, then `letter <cleaned
+page> --job job.json --out final.png --layer-out work/letters.png`. Deliver `final.png`
+at the page's own size. Keep the cleaned page you ran `letter` on: a later correction
+to one balloon is re-set from it with `letter --only <id>` and no model call.
+
+**Set it like the source.** Give every typeset region `"like": "masks/<its
+removed-lettering mask>.png"`. The typesetter then reads the source lettering and:
+centres the English where the Japanese sat; lets it grow as large as the source's
+characters; stops it covering more of the balloon than the source did; sets white text
+where the source was light on dark; and uses the heavy face where the source is
+plainly heavy. Anything you state in the region (`font`, `margin`) wins. **Size comes
+from `"like"`:** do not put a `max_size` in `defaults` (a page-wide cap is why balloons
+look underfilled), and give one only to a region that has no source mask to be like.
+Font size is not letter height: a size of N px draws capitals about 0.65 N tall, so a
+cap chosen by eye comes out far smaller than the Japanese it replaces.
+
+**Which face** is FONTS.md's question: what the source lettering IS, in a fixed order
+of questions; in a chapter a `"style"` from the shared `styles.json`. What the tool
+cannot measure, so you must look, is bold against regular; `style SRC --mask …` prints
+the size and weight it measured. Speech in a balloon never takes a serif face. Margins
+are not copied from the source: vertical Japanese leaves wide side gaps that horizontal
+English cannot keep without shrinking.
+
+**When it does not fit.** In order: reword shorter (or give `"text_short"` beside
+`"text"` and let the tool choose); force the breaks with `"lines"`; hyphenate one long
+word at a syllable (HOST- / ESS), since a single long word in a tall narrow balloon
+sets the size for the whole balloon; accept smaller type. A word is never broken across
+lines without a hyphen. A person's name or a one-word shout is never hyphenated: set it
+smaller on one line. English is read level: never turn a line sideways to fit a narrow
+balloon; rotate only what the source itself draws on a slant. `letter` marks type
+under 8 px (at a page about 1170 px high) TOO SMALL, and a region that does not fit
+even condensed NOT LETTERED: the source lettering is put back there when the region has
+`"like"`, and the region is left empty when it has not. So read `letter`'s last line
+after every run, and after any change of style or face re-run it on every page. A
+region that still does not fit is reported for review; it is never boxed.
+
+**Centring.** `"like"` centres the English on the Japanese, and where the Japanese sat
+near the middle of the balloon, on the middle exactly. A loose line stays where the
+Japanese was; the typesetter moves a block only when holding the place would cost
+about a third of the size. `"center_on": "masks/<mask>.png"` names the place yourself.
+`letter` prints `OFF-CENTRE` for a block well away from the middle of its shape: fix
+the shape or add `center_on`, then look at `--debug`.
+
+**Lettering on a surface (a signboard, a wall, a van's side, a banner, a book cover).**
+Type that lies on something in the scene takes that thing's angle: it turns with it,
+leans with it and narrows with it as it recedes. Level type on a board drawn at an angle
+looks pasted on. Such a region gets a `"quad"` instead of a `"shape"`: the four page
+points where the corners of the TEXT's own rectangle land, in the text's frame
+(top-left, top-right, bottom-right, bottom-left as a reader of it names them). The
+typesetter lays the text out flat and projects it. One description covers a turn, a
+slant and a true tilt.
+
+1. In the inventory, every sign and every piece of lettering on an object says
+   `"surface": "level" | "turned" | "perspective"`. Decide it from a 3x crop: are the
+   lettering's top and bottom lines, and its left and right sides, parallel to the page
+   edges? Parallel to each other but turned: turned. Not parallel to each other (the
+   characters get smaller or closer along the board): perspective. If in doubt, measure:
+   `mt quad source.png --mask masks/<its stroke mask>.png` prints which it is.
+2. Erase as usual: a stroke mask of the lettering, in the page's one `restore` (a plain
+   white or black board: `fill`).
+3. Corners. Normally `"quad": "auto"` with `"like": "masks/<stroke mask>.png"`: the
+   corners are read off the source lettering's own outline, so the English takes exactly
+   its place. Use the BOARD's corners instead when the source lettering is too sparse to
+   show the plane (one or two characters, a ragged block): read the four corners of the
+   board off a zoom and `mt quad source.png --pts "x,y;x,y;x,y;x,y" --inset 0.08
+   --out work/s1.quad.json --preview views/s1.quad.png`, then `"quad": "work/s1.quad.json"`.
+   LOOK at the preview: the pink grid must lie on the surface, its lines along the board's
+   own edges; TL must be where the first letter's top-left goes.
+4. Direction. The quad is in the text's frame. Text that runs DOWN a surface (letters on
+   their side, tops to the right): `"turn": 90`; running UP it: `"turn": 270`. A short
+   name on a tall board is neither: it is STACKED, one upright letter a row, as such
+   boards are lettered, `"stack": true` (chosen automatically for a word of up to 12
+   letters on a surface more than 2.2 times as tall as wide). Follow what the source did:
+   upright stacked characters -> stack; characters on their side -> turn.
+5. Several lines on one board (a name and a smaller line under it) are several regions on
+   the SAME quad file, each with `"within": [u0, v0, u1, v1]`, the part of the board it
+   takes in fractions of the board's width and height. They then share one perspective.
+6. Face and fill. Sign lettering fills its board: a display face as heavy as the source
+   (`serif-bold` for mincho-like boards, `heavy-condensed`, `sign`), `"stretch": true` to
+   fill a wide board both ways; stacked letters are widened to the board automatically
+   (`"max_stretch"`, default 2.2). `"fill": "auto"` and `"stroke": {"width": 2, "color":
+   "auto"}` work as elsewhere.
+7. `letter` prints, for each such region, the surface size, the letter height and
+   warnings: NOT WHERE THE SOURCE LETTERING WAS (corner order or a missing `within`), a
+   TALL surface lettered across its width, lettering that spans little of its place, and,
+   for a sign set the ordinary way, FLAT ON A TILTED SURFACE. Clear every one, then look
+   at the sign at 2x beside the source: same angle, same narrowing, same weight.
+
+A hand-drawn or decorated title (brush lettering with its own look) that carries the
+story is still an `edit` with the image model; say in the prompt that the lettering lies
+on the surface and recedes with it. `quad` is for lettering that was TYPE on a surface.
+
+### 6. Check
+1. `diff SRC work/clean.png --allow <stroke masks, letters masks, fill masks> --grow 7`
+   → 0 px outside. `diff clean final --allow <interiors>` → 0 outside.
+2. `check --source SRC --final final.png --glyph <every removed-lettering mask>
+   --letters <model/*.letters.png> --letters work/letters.png --json work/check.json`.
+   It reports old lettering left behind, original art whited out, and regions that are
+   blank where the surrounding art says lines should continue. It is evidence, not a
+   verdict: on large pages it prints FAIL for restored art that correctly comes back
+   dark under a hollow effect. Look at every sizeable blob it lists beside the source
+   at 2x: a fragment of old lettering is fixed by
+   the one-restore rule; art that carries on, or the outline of your own new effect, is
+   noted in one line of the report.
+3. Zoom every region yourself at 3–4×. Do not judge at 1×.
+4. **Second read of the finished page.** `mt secondread final.png --out
+   work/secondread-final.json` lists only non-English lettering still showing. Crop
+   every piece it lists at 3x beside the source; a leftover is masked and replaced, and
+   only a sign you deliberately kept may stay, named in the report.
+5. **Read the English effects back.** `mt readback final.png --inventory inventory.json
+   --out work/readback.json`. It reads an effect's English (`text` or `en`) and `box`
+   from a list in the inventory whose key contains `effect` or `sfx`; pass any other
+   effect as `--effect "WORD@x0,y0,x1,y1"` (repeatable). The last line says how many
+   effects it read: if that is not every English effect on the page, the rest were not
+   checked. The reader boxes each drawn letter and the tool judges the order by
+   position: letters sharing a level run left to right, levels run top to bottom.
+   `OUT OF ORDER` means every letter is there but an English reader meets them
+   scrambled (a STOMP laid along the Japanese path reads OTS over OMP): re-prompt with
+   the first letter at the left end or the top. `not confirmed` is weaker: the reader
+   misreads small letters, so spell that effect back yourself from a 2x crop.
+6. **The first pass is never the finished page.** Before reporting, look at the whole
+   page at 1× beside the source, then each panel row at 2×, and write down what a
+   reader would see: leftover Japanese, ghosts of erased text, mush, tiny text, text
+   touching an effect, see-through letters, repeats that do not match, misspellings.
+   Fix, look again, and stop only when the list is empty or what is left is beyond
+   the tools; then say exactly what is left and where.
+
+If you give the page to other readers (subagents), give them pre-cut tiles, tell them
+to use only their file-reading tool, and never tell a reader what you think the page
+says. Report what you checked and what you did not; a page with a known flaw is
+delivered with the flaw named.
+
+## Lean effects (chapters)
+
+For a chapter, do balloons first (BUBBLES.md, chapter mode), then effects per page:
+1. One grid look and crops of the effects only. Add to the inventory, for each effect:
+   id, ja, meaning, English, box, fill style read from a zoom, pieces.
+2. Stroke masks for ALL effects from `source.png`, union them, ONE `restore final.png
+   --mask <union> --out work/plate.png` on the page as the balloon tool left it; check
+   the plate once.
+3. One `edit source.png --onto <previous>` per effect. Keep the first candidate unless
+   `sfxstyle` fails or it is clearly wrong; at most one retry. A repeated effect: letter
+   the first, crop it, `--ref` it for the rest; small repeats close together may share
+   one call with one hull.
+4. Signs and title cards that carry the story are translated too: restore, then `edit`
+   in the same spirit (section 2 says what is left as drawn).
+
+A heavy page (17 effects and a title) took about 60 tool calls this way and a light one
+about 15. Watch for effects coming out undersized.
+
+## Fonts and text styling
+
+Which face for which lettering, and how a chapter stays consistent: **FONTS.md**. In
+short: decide what the source lettering IS (ten roles, in a fixed order of questions),
+and in a chapter name a `"style"` from the shared `styles.json` instead of a font.
+
+`letter` takes a role as `"font"`. Each role tries, in order: a licensed professional
+face if you have installed one (its files are matched by pattern, so drop them in
+`fonts/`), then faces installed on the machine, then the openly licensed ones bundled
+in `fonts/`, one folder per family with its licence file.
+
+| Role | For | Bundled face |
+|---|---|---|
+| `dialogue` | balloon text | Comic Neue Bold |
+| `shout` | bold speech in a balloon | Sriracha |
+| `heavy` | a scream, the heaviest type on the page | Luckiest Guy |
+| `scream` | a scream drawn as display lettering | Bangers |
+| `sign` | printed signs, labels, screens | Comic Neue Bold (a bold sans-serif installed on the machine is preferred) |
+| `heavy-round`, `heavy-condensed` | other heavy sources | Lilita One, Anton |
+| `thought`, `narration` | thought balloons, captions | Comic Neue Bold Italic, Comic Neue Bold |
+| `serif`, `serif-bold` | narration or documents set in mincho; never speech | Shippori Mincho (one weight; a bold serif installed on the machine is preferred for `serif-bold`) |
+| `round`, `round-heavy` | rounded, soft type | Comic Neue Bold, Chewy |
+| `hand`, `hand-bold`, `hand-thin`, `hand-messy` | small handwritten asides | Patrick Hand, Kalam Bold, Shadows Into Light Two, Gloria Hallelujah |
+| `sfx`, `brush`, `marker`, `scrawl`, `outline`, `horror` | effects set in type | Bangers, Knewave, Permanent Marker, Rock Salt, Londrina Outline, Creepster |
+
+Any file name works as a `"font"` too, and a job can remap roles with `"fonts": {"shout": "LuckiestGuy-Regular.ttf"}`.
+
+Styling a region:
+- `"fill"`: any colour (`"#111"`, `"white"`, `[r,g,b]`) or `"auto"` (dark on a light ground, light on a dark one).
+- `"stroke": {"width": 2, "color": ...}`: an outline in any colour, or `"auto"`: the
+  page's own colour behind the text that sets the fill off (the paper of a dot tone for
+  dark text, the dark of the ground for white text). This is how small asides printed
+  over tone are set. **A thick halo is a plate:** a 3 px white stroke on small type
+  merges into a white slab behind the block, which is an invented enclosure. The
+  source's halo is a thin outline round each character: about 2 px, on type large
+  enough that art still shows between the lines.
+- `"rotate"`: degrees, in both fit and place modes, for asides and banners drawn on a
+  slant. A slanted banner or caption strip is lettered along its slant, in a face as
+  heavy as the source's, not as two small upright lines.
+- `"caps": false` for handwriting set in mixed case.
+
+## job.json
+
+```json
+{
+  "scene": ["P1 (top right): …", "P2: …"],
+  "defaults": {"font": "dialogue", "min_size": 8, "fill": "#111",
+               "line_spacing": 1.14, "margin": 5, "caps": true},
+  "regions": [
+    {"id": "b4", "ja": "…", "text": "English line.", "shape": {"mask": "masks/b4.int.png"},
+     "like": "masks/b4.text.png"},
+    {"id": "b1", "ja": "…", "text": "HUH?!", "shape": {"mask": "masks/b1.int.png"},
+     "like": "masks/b1.text.png", "font": "shout", "fill": "#fff", "margin": 12},
+    {"id": "b6", "ja": "!!", "text": "", "note": "left as drawn"}
+  ],
+  "sfx": [
+    {"id": "s1", "ja": "…", "reading": "dan", "meaning": "body hits the floor", "text": "SLAM!",
+     "box": [105, 26, 258, 298], "pieces": 2, "status": "lettered"}
+  ]
+}
+```
+
+Sizes are in page pixels; the defaults assume a page about 1170 px high, so on a larger
+page multiply every size you state (`min_size` above all) by page height / 1170.
+
+A region with `"quad"` (`"auto"`, four points, or a file from `mt quad`) lies on a surface in
+perspective; with it go `"within"`, `"turn"`, `"stack"`, `"stretch"`, `"surface_margin"`
+(section 5, Lettering on a surface). Example:
+`{"id": "s1", "ja": "…", "text": "Harbor Clinic", "like": "masks/s1.text.png", "quad": "auto", "font": "serif-bold"}`
+
+`shape` is `mask`, `ellipse`, `box` or `poly`. `"lines": ["A", "B"]` forces breaks. A
+region with `"mode": "place"` (centre, size, rotate, shear, stroke, jitter) letters a
+sound effect with a font: the model-free fallback on flat ground.
+
+## Rules that came from getting it wrong
+
+Each of these cost a page once. The procedure above already contains them; this is the
+list to re-read before reporting.
+
+- **Never invent a container.** No box or plate behind text; shorten the English.
+- **Never clip the model's letters.** Cutting strokes at a mask edge, or wiping
+  rectangles to remove ticks, bites chunks out of letters. Take components whole.
+- **Never take the image model's background.** It redraws; lines go pale or vanish
+  where the old lettering sat. Restore with LaMa, then add only the new strokes.
+- **Never let the image model translate.** Give it the exact English.
+- **Match the medium, not the container.** Printed type → font. Large hand-drawn
+  lettering → drawn, even inside a balloon. Small handwriting → a `hand` face.
+- **Giant lettering looks like art, so the default is "effect".** Effects drawn
+  panel-wide in slashing strokes get read as "wedges", "bars" and "sparks" and left in
+  Japanese. Judging one shape at a time fails: a single blade rarely spells anything.
+  Decide by cluster. In an action panel, a group of thick black blades, wedges, zigzags
+  or bars that sits in open space, is not plainly part of a figure or object, and
+  shares the brush of lettering you have already found, IS a sound effect. Read the
+  cluster as a whole and choose the word from the action at that spot; record it with
+  your confidence. Then count: a fight panel with no effects, or a page where one panel
+  has five and its neighbour none, means you have filed some under art. When a human
+  reviewer says effects are unconverted, believe them over your inventory.
+- **The commonest miss is a crowd roar** drawn as big hollow angular shapes, each a
+  hooked character with a long tapering stroke below it, often in several pieces
+  scattered over a crowd or arena panel and cut by the edges. They look like decorative
+  spikes; they are lettering, and every piece is replaced in the same hollow hand.
+- **A shape you cannot classify is not "left".** If the rest of an effect is being
+  replaced and a mark of the same hand sits beside it, it goes too.
+- **Lettering stays out of balloons it does not belong to.** Dialogue goes where its
+  source text was; effects keep to their own footprint.
+- **Do not letter punctuation the source does not have.** Small marks beside an
+  effect are usually part of its characters (voicing marks, a small trailing kana),
+  not exclamation marks to be reproduced separately.
+- **A repeated effect read wrong is wrong everywhere.** One misread character turns a
+  cheering crowd into a hush on every panel it appears in.
+- **A second reader of your own kind shares your eye.** A second pass by the same model
+  catches lapses of attention (a missed piece, a mark dismissed as art); it does not
+  catch a character that looks like another. For stylised hollow or brush kana, decide
+  look-alikes by stroke structure, not overall shape, and write the deciding strokes
+  down: does the bar sit at the top joining two strokes (ワ, ウ, フ) or do uprights
+  cross through it (サ, セ, ホ)? Is there a hook, a crossing, a detached dash
+  (ク/タ/ケ, シ/ツ, ソ/ン)? Then count: an effect scattered many times over several
+  panels is ambient noise (a crowd, rain, wind), not a one-off reaction, whatever the
+  nearest face is doing.
+- **A reader from another model family does catch what you miss**, which is why
+  `secondread` exists. It is asked only where there is lettering, not what you think
+  the page says. Asking it what a finished effect says is not a check, though: it
+  follows the slant and answers the intended word. `readback` judges order by position.
+- **Clean pixels are not a correct page.** A page can pass every pixel check while its
+  largest effect is misread and half of it left as "motion streaks".
+- **A box that touches an outline eats the outline;** a flood that fills its limit
+  box has leaked. Read what the tool printed: "1 kept; mask 47 px" for a 120 px
+  stroke is the tool telling you the selection is wrong.
+- **English effects drift heavier, rounder and whiter than the source**, and the
+  prompt is the cause, not the image model: a prompt that describes the style in
+  adjectives, or asks for a simplified stand-in to fix up afterwards, gets the model's
+  default. Paste `sfxdescribe`'s measured sentence into the prompt, ask for the source's
+  own fill, and add "do not draw heavier or rounder than the original".
+- **Describe how the lettering is BUILT, not what it reminds you of.**
+  - *Fill has four states: solid, hollow white, tone-filled, see-through.* Look at a
+    zoom: is the inside of the letter paper-white, or is it the background? For
+    see-through letters say "an outline only, the background shows through, do NOT
+    fill them".
+  - *Black with a white edge, or white with a black outline? Zoom to 6x before you
+    say.* At 2x the two look the same. Ask what runs down the middle of a stroke: ink,
+    or paper? Then say it both ways in the prompt ("white needles outlined in black,
+    NOT black strokes").
+  - *Footprint.* Say which path the original's long strokes take and that the word
+    covers the same ground, start to end, in English reading order.
+  - *Count the parts, and put every part in the mask.* A part can sit a hundred pixels
+    away and look like a separate effect. Every part is REMOVED, and the prompt says
+    which piece of the English goes where.
+  - *Strokes can be bundles.* Give the blade's real thickness in px, "tapering to a
+    needle at both ends", and "the longer strokes are doubled or tripled into parallel
+    bundles". Measure; do not swing to the opposite adjective.
+  - *Stroke construction.* Say: straight or curved, how thick at the thickest (px in
+    the picture), tapering or even, and "each letter is a few such strokes".
+  - *Letterform of a logo:* geometric and even, or blocky hand-drawn, or bouncy. The
+    model's default "game logo" is chunky and rounded; say so if the source is not.
+  - *Replaced, not added.* Say where the lettering is, what it consists of, "remove it
+    and write the English in its place and nowhere else". If the prompt speaks of a
+    cleared area, send the cleaned plate as the image, or the English is written beside
+    the Japanese.
+- **A large effect hides a lot of art, and restoring it is invention.** Keep stroke
+  masks tight, and draw the English over about the same footprint, so little of the
+  invented patch is ever seen. A small English word in the middle of a large restored
+  patch shows the mush round it.
+- **Effects cut by the page or panel edge stay cut** (`--clip`). Drawing them whole
+  inside the panel changes the composition.
+- **When a failed effect is fixed by a new prompt, add that prompt to
+  `prompts/sfx-examples.md`**, with the page's own characters taken out.
+
+Costs, times and what gets through: `docs/results.md` in the repository.
+
+## Changing the tools
+
+From the repository root, `pytest` runs every check that needs no model: the tools' own self-tests
+(`tools/selftest_surface.py`, `tools/selftest_readback.py`, `tools/pack.py selftest`) and the restore
+backends against a stand-in worker. Run it before and after any change to `tools/`.
+
+The typesetter has no fixture-based regression check in this repository yet. After changing
+`mtlib/letter.py`, compare by hand: `letter --dry-run` with the tools before and after the change on a
+few finished pages of your own (their `job.json` and masks), and the sizes and line breaks must be
+identical unless the change was meant to move them. Lettering on a surface is the exception:
+`tools/selftest_surface.py` letters made-up boards through `mt letter` and measures that the lettering
+lands on its surface (corners, direction, narrowing) and that the warnings fire.
+
+Do not change the tools while page agents are running: a face can change under them mid-page.

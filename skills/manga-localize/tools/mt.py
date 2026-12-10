@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""mt — a manga lettering toolkit an agent drives by looking.
+
+All coordinates are source-page pixels. Boxes are x0,y0,x1,y1. Point lists are
+"x,y;x,y;...". Masks are page-size PNGs, white = selected.
+
+  look      grid, crop, sheet
+  select    ink, flood, hollowmask, shape, union
+  clean     balloons, fill, whiten, deyellow, restore (LaMa), inpaint, paint, edit (image model)
+  letter    letter, style, sfxdescribe, quad (lettering on a surface in perspective)
+  check     diff, check, stylecheck, sfxstyle, secondread and readback (a vision model)
+  setup     doctor (what is installed and reachable; no paid call)
+
+Needs: Python 3.11+, pillow, numpy, opencv-python-headless, fonttools. `restore` needs torch or a restore
+backend (MT_RESTORE_BACKEND). `edit`, `secondread` and `readback` make paid calls to an OpenAI-compatible
+endpoint (/images/edits, /chat/completions): MT_IMAGE_BASE_URL and MT_IMAGE_API_KEY, see mtlib/model.py.
+"""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from mtlib import balloons, doctor, erase, lama, letter, masks, model, read, style, surface, verify, view  # noqa: E402
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(prog="mt", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("grid", help="whole page with a labelled coordinate grid")
+    s.add_argument("image"); s.add_argument("--step", type=int, default=100)
+    s.add_argument("--scale", type=float, default=1.0); s.add_argument("--out", required=True)
+    s.add_argument("--boxes", help="inventory.json / regions.json / job.json: draw every box on the page with its id")
+    s.set_defaults(fn=view.cmd_grid)
+
+    s = sub.add_parser("crop", help="zoomed crop with page-coordinate rulers; optional mask tint")
+    s.add_argument("image"); s.add_argument("--box", required=True)
+    s.add_argument("--scale", type=float, default=None, help="default: fit ~900px")
+    s.add_argument("--tick", type=int, default=None); s.add_argument("--lines", action="store_true")
+    s.add_argument("--mask", action="append", help="tint this mask (repeatable)")
+    s.add_argument("--alpha", type=float, default=0.55); s.add_argument("--out", required=True)
+    s.set_defaults(fn=view.cmd_crop)
+
+    s = sub.add_parser("sheet", help="side-by-side of same-size pages (before/after)")
+    s.add_argument("images", nargs="+"); s.add_argument("--box"); s.add_argument("--scale", type=float, default=1.0)
+    s.add_argument("--tick", type=int, default=None); s.add_argument("--out", required=True)
+    s.set_defaults(fn=view.cmd_sheet)
+
+    s = sub.add_parser("ink", help="numbered ink components inside a box -> mask")
+    s.add_argument("image"); s.add_argument("--box", required=True)
+    s.add_argument("--polarity", choices=["dark", "light"], default="dark", help="dark ink on light ground, or light on dark")
+    s.add_argument("--thresh", default="otsu", help="0-255 or 'otsu'")
+    s.add_argument("--min-area", type=int, default=3); s.add_argument("--max-area", type=int, default=0)
+    s.add_argument("--min-stroke", type=int, default=0, help="keep only ink at least this thick (px)")
+    s.add_argument("--keep-ids"); s.add_argument("--drop-ids"); s.add_argument("--drop-border", action="store_true")
+    s.add_argument("--poly", help="only ink inside this polygon"); s.add_argument("--within", help="only ink inside this mask")
+    s.add_argument("--exclude", help="never ink inside this mask")
+    s.add_argument("--tips", type=int, default=0, help="follow thin frayed tips this far out from the kept strokes (px)")
+    s.add_argument("--dilate", type=float, default=0); s.add_argument("--add", action="append")
+    s.add_argument("--out", required=True); s.add_argument("--preview"); s.add_argument("--quiet", action="store_true")
+    s.set_defaults(fn=masks.cmd_ink)
+
+    s = sub.add_parser("flood", help="same-tone region from seed point(s): balloon interior, black burst")
+    s.add_argument("image"); s.add_argument("--seed", required=True); s.add_argument("--tol", type=int, default=40)
+    s.add_argument("--box", help="never flood outside this box"); s.add_argument("--blur", type=float, default=0)
+    s.add_argument("--close", type=int, default=0); s.add_argument("--keep-holes", action="store_true")
+    s.add_argument("--hole-max", type=int, default=None); s.add_argument("--erode", type=float, default=0)
+    s.add_argument("--dilate", type=float, default=0); s.add_argument("--max-frac", type=float, default=0.25)
+    s.add_argument("--out", required=True); s.add_argument("--preview")
+    s.set_defaults(fn=masks.cmd_flood)
+
+    s = sub.add_parser("hollowmask", help="mask of a hollow effect (white bodies in a dark outline) from one seed point per body")
+    s.add_argument("image"); s.add_argument("--seed", required=True, help="x,y;x,y;... one point inside each white body")
+    s.add_argument("--box", help="never grow outside this box"); s.add_argument("--thresh", type=int, default=170, help="white is at least this light")
+    s.add_argument("--dark", type=int, default=110, help="outline is darker than this")
+    s.add_argument("--gap", type=float, default=1.5, help="close gaps in the outline up to twice this wide (px)")
+    s.add_argument("--outline", type=float, default=7, help="how far from a body the outline may reach (px)")
+    s.add_argument("--max-area", type=int, default=9000, help="a body larger than this has leaked")
+    s.add_argument("--out", required=True); s.add_argument("--body-out"); s.add_argument("--preview")
+    s.set_defaults(fn=masks.cmd_hollowmask)
+
+    s = sub.add_parser("shape", help="hand-drawn mask from rect/ellipse/poly/brush, plus mask algebra")
+    s.add_argument("--like", required=True, help="page image (for the size)")
+    s.add_argument("--rect", action="append"); s.add_argument("--ellipse", action="append")
+    s.add_argument("--poly", action="append"); s.add_argument("--brush", action="append", help="WIDTH:x,y;x,y;...")
+    s.add_argument("--add", action="append"); s.add_argument("--intersect", action="append"); s.add_argument("--sub", action="append")
+    s.add_argument("--dilate", type=float, default=0); s.add_argument("--erode", type=float, default=0)
+    s.add_argument("--fill-holes", action="store_true"); s.add_argument("--out", required=True); s.add_argument("--preview")
+    s.set_defaults(fn=masks.cmd_shape)
+
+    s = sub.add_parser("union", help="union of masks")
+    s.add_argument("masks", nargs="+"); s.add_argument("--out", required=True)
+    s.set_defaults(fn=verify.cmd_union)
+
+    s = sub.add_parser("balloons", help="every balloon in one go: find lettering and interior, paint out, write masks + job, one preview")
+    s.add_argument("image", help="the page to clean (the source, or the plate after sound effects)")
+    s.add_argument("--regions", required=True, help='JSON list: [{"id","box":[x0,y0,x1,y1],"ja","text", optional "font"}]; empty "text" = leave as drawn')
+    s.add_argument("--job", default="job.json"); s.add_argument("--out", required=True)
+    s.add_argument("--preview"); s.add_argument("--preview-scale", type=float, default=1.3)
+    s.add_argument("--fresh", action="store_true", help="do not carry scene/sfx over from an existing job file")
+    s.add_argument("--letter", help="also typeset the result to this file (and its @2x)")
+    s.set_defaults(fn=balloons.cmd_balloons)
+
+    s = sub.add_parser("fill", help="replace masked pixels with the surrounding flat tone")
+    s.add_argument("image"); s.add_argument("--mask", required=True); s.add_argument("--color", default="auto")
+    s.add_argument("--ring", type=float, default=7); s.add_argument("--grow", type=float, default=1.5)
+    s.add_argument("--feather", type=float, default=0.7); s.add_argument("--grain", action="store_true")
+    s.add_argument("--within", help="sample the tone only inside this mask (e.g. the balloon interior)")
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=erase.cmd_fill)
+
+    s = sub.add_parser("whiten", help="clear scan grain (pale grey dots, faint blotches) from an area that should be clean white")
+    s.add_argument("image"); s.add_argument("--box"); s.add_argument("--mask")
+    s.add_argument("--pale", type=int, default=110, help="a mark whose darkest pixel is lighter than this is grain, not ink")
+    s.add_argument("--edge", type=float, default=1.2, help="how far from real ink a pale pixel is still that stroke's soft edge (px at a 1170 px page)")
+    s.add_argument("--speck", type=float, default=5, help="dark specks up to this size (px at a 1170 px page) count as grain too; 0 = keep every dark mark")
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=erase.cmd_whiten)
+
+    s = sub.add_parser("deyellow", help="remove an uneven yellow or cream cast from the paper of a colour story page (never a cover or tinted page)")
+    s.add_argument("image"); s.add_argument("--box", help="only this area (default: the whole page)"); s.add_argument("--out", required=True)
+    s.set_defaults(fn=erase.cmd_deyellow)
+
+    s = sub.add_parser("inpaint", help="classical inpainting (no model)")
+    s.add_argument("image"); s.add_argument("--mask", required=True); s.add_argument("--method", choices=["telea", "ns"], default="telea")
+    s.add_argument("--radius", type=float, default=4); s.add_argument("--grow", type=float, default=1.5); s.add_argument("--out", required=True)
+    s.set_defaults(fn=erase.cmd_inpaint)
+
+    s = sub.add_parser("restore", help="erase what is under a mask and restore the art behind it (LaMa inpainting model)")
+    s.add_argument("image"); s.add_argument("--mask", required=True); s.add_argument("--grow", type=float, default=2.5)
+    s.add_argument("--model", default="manga-lama", choices=sorted(lama.MODELS)); s.add_argument("--pad", type=int, default=96)
+    s.add_argument("--box", help="only restore inside this box"); s.add_argument("--out", required=True)
+    s.set_defaults(fn=lama.cmd_restore)
+
+    s = sub.add_parser("paint", help="hand-paint lines/polys/clone-stamps from a JSON op list")
+    s.add_argument("image"); s.add_argument("--ops", required=True); s.add_argument("--out", required=True)
+    s.set_defaults(fn=erase.cmd_paint)
+
+    s = sub.add_parser("edit", help="image-model lettering of one crop; only the new letter strokes come back")
+    s.add_argument("image", help="the page the model sees (normally the SOURCE, so it can copy the lettering style)")
+    s.add_argument("--onto", help="the page the lettering is drawn on (normally the restored plate); default: image")
+    s.add_argument("--box", required=True, help="crop the model sees (2-3x the hull, for context)")
+    s.add_argument("--mask", required=True, help="hull: where lettering is expected; must lie inside --box")
+    s.add_argument("--prompt"); s.add_argument("--prompt-file")
+    s.add_argument("--model", default=os.environ.get("MT_IMAGE_MODEL", "gpt-image-2.6-flare"))
+    s.add_argument("--quality", default="high"); s.add_argument("--n", type=int, default=1)
+    s.add_argument("--target-px", type=int, default=1_000_000, help="request at least this many pixels")
+    s.add_argument("--ref", action="append", help="extra reference image(s) sent after the crop")
+    s.add_argument("--ref-box", help="crop each --ref to this box first")
+    s.add_argument("--composite", choices=["letters", "hollow", "shapes", "ink", "diff", "hull"], default="letters",
+                   help="letters: new lettering components, taken whole and darkened on (default); "
+                        "ink/diff/hull: replace pixels inside the mask (erase-only edits)")
+    s.add_argument("--keep-ids", help="letters: keep exactly these components"); s.add_argument("--drop-ids", help="letters: drop these components")
+    s.add_argument("--keep-at", help="keep the component(s) at these page points, x,y;x,y (stable: ids renumber when the plate, mask or --exclude changes, points do not)")
+    s.add_argument("--drop-at", help="drop the component(s) at these page points, x,y;x,y")
+    s.add_argument("--exclude", action="append", help="letters: mask of pixels that are never lettering (cuts a stray stroke off a letter)")
+    s.add_argument("--ink-polarity", choices=["dark", "light"], default="dark")
+    s.add_argument("--ink-thresh", type=int, default=120); s.add_argument("--ink-stroke", type=int, default=4)
+    s.add_argument("--ink-reach", type=float, default=None, help="how far thin tips are followed from a thick stroke (px)")
+    s.add_argument("--darker", type=int, default=60, help="letters: new ink must be this much darker than the page")
+    s.add_argument("--edge", type=float, default=2, help="letters: soft edge taken round each stroke (px)")
+    s.add_argument("--halo", type=float, default=0, help="letters: also take a light outline up to this wide, for lettering over dark art")
+    s.add_argument("--no-fill", action="store_true", help="letters: do not carry over the white body of hollow (outlined) letters")
+    s.add_argument("--min-area", type=int, default=12)
+    s.add_argument("--white", type=int, default=185, help="hollow: the model's pixels at least this light are letter body")
+    s.add_argument("--ring", type=float, default=0.45, help="hollow: a body must have at least this fraction of dark round it")
+    s.add_argument("--clip", help="hollow: mask where the letters are cut off (the page or panel edge the source effect is cut by)")
+    s.add_argument("--thicken", type=int, default=0, help="hollow: make the outline this much heavier inward and redraw the shapes with smooth edges (small effects)")
+    s.add_argument("--fatten", type=int, default=0, help="hollow: make the outline this much heavier outward, with smooth edges")
+    s.add_argument("--body", choices=["white", "tone", "black"], default="white",
+                   help="hollow: what fills the letters. white (default); tone = dot tone sampled from the source (--tone-box); black = solid. tone/black re-ink the shapes with a line and a white edge")
+    s.add_argument("--tone-box", help="hollow --body tone: x0,y0,x1,y1 of flat dot tone in the source")
+    s.add_argument("--white-edge", type=float, default=3, help="hollow --body tone/black: white edge drawn outside the line (px)")
+    s.add_argument("--line", type=float, default=2, help="hollow --body tone/black: line thickness (px)")
+    s.add_argument("--must", help="ink/diff: pixels replaced whatever the model does")
+    s.add_argument("--diff-thresh", type=int, default=40); s.add_argument("--diff-grow", type=float, default=2)
+    s.add_argument("--feather", type=float, default=0.8); s.add_argument("--mask-grow", type=float, default=0)
+    s.add_argument("--no-align", action="store_true"); s.add_argument("--no-mask", action="store_true", help="do not send the mask to the model")
+    s.add_argument("--reuse", action="store_true", help="reuse a saved raw reply instead of calling the model")
+    s.add_argument("--grow-to", help="letters/hollow/shapes: the SOURCE effect's stroke mask. If the English came back smaller, it is enlarged to the source's longest side (free with --reuse)")
+    s.add_argument("--grow-max", type=float, default=1.4, help="most the lettering is enlarged by --grow-to")
+    s.add_argument("--timeout", type=int, default=600)
+    s.add_argument("--work", default="model"); s.add_argument("--tag", required=True); s.add_argument("--out", required=True)
+    s.set_defaults(fn=model.cmd_edit)
+
+    s = sub.add_parser("quad", help="the four corners of lettering that lies on a surface in perspective (a sign, a wall, a van's side), for a region's \"quad\"")
+    s.add_argument("image", help="the SOURCE page")
+    s.add_argument("--mask", action="append", help="stroke mask of the source lettering on the surface: the quad follows its outline")
+    s.add_argument("--pts", help="or four corners read off the surface itself: \"x,y;x,y;x,y;x,y\" (any order unless --as-given)")
+    s.add_argument("--as-given", action="store_true", help="--pts are already top-left, top-right, bottom-right, bottom-left OF THE TEXT")
+    s.add_argument("--turn", type=int, choices=[0, 90, 180, 270], default=0, help="name the next corner clockwise top-left: for text that runs up or down the surface")
+    s.add_argument("--inset", type=float, default=0, help="shrink the quad by this fraction of its size on every side (corners of a board -> where its lettering sits)")
+    s.add_argument("--out", help="JSON to save; a region then says \"quad\": \"<this file>\"")
+    s.add_argument("--preview", help="picture of the quad with a grid, to check it lies on the surface")
+    s.add_argument("--scale", type=float, default=1.5)
+    s.set_defaults(fn=surface.cmd_quad)
+
+    s = sub.add_parser("letter", help="typeset a job file onto a cleaned page")
+    s.add_argument("image"); s.add_argument("--job", required=True); s.add_argument("--out")
+    s.add_argument("--scale", type=float, default=1.0, help="output scale; lettering is drawn natively at it")
+    s.add_argument("--only", help="comma-separated region ids"); s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--layer-out"); s.add_argument("--report"); s.add_argument("--debug")
+    s.set_defaults(fn=letter.cmd_letter)
+
+    s = sub.add_parser("stylecheck", help="across a chapter's pages: which style or face each page used, and where pages disagree")
+    s.add_argument("chapter", help="chapter folder holding <page>/job.json (and styles.json)")
+    s.set_defaults(fn=letter.cmd_stylecheck)
+
+    s = sub.add_parser("sfxstyle", help="does a new sound effect match the one it replaces: footprint and fill style")
+    s.add_argument("--source", required=True); s.add_argument("--final", required=True)
+    s.add_argument("--glyph", required=True, help="mask of the source effect"); s.add_argument("--letters", required=True, help="letters mask of the new effect")
+    s.add_argument("--json")
+    s.set_defaults(fn=verify.cmd_sfxstyle)
+
+    s = sub.add_parser("secondread", help="a second reader from another model family lists the page's lettering; compared with your inventory")
+    s.add_argument("image"); s.add_argument("--out", required=True, help="JSON of what the second reader found")
+    s.add_argument("--inventory", action="append", help="your inventory.json / job.json / regions.json: pieces it does not cover are printed")
+    s.add_argument("--model", default=os.environ.get("MT_READ_MODEL", "gpt-6.1-sol"))
+    s.add_argument("--scale", type=float, default=1.6); s.add_argument("--min-overlap", type=float, default=0.15)
+    s.add_argument("--timeout", type=int, default=300)
+    s.set_defaults(fn=read.cmd_secondread)
+
+    s = sub.add_parser("readback", help="does each finished English effect read in English order: the second reader boxes its letters, the order is judged by position")
+    s.add_argument("image", help="the finished page"); s.add_argument("--out", required=True, help="JSON of what was read and the verdicts")
+    s.add_argument("--inventory", action="append", help="inventory.json: every effect it lists with English and a box is read back")
+    s.add_argument("--effect", action="append", help='one effect by hand: "WORD@x0,y0,x1,y1" (page pixels)')
+    s.add_argument("--model", default=os.environ.get("MT_READ_MODEL", "gpt-6.1-sol"))
+    s.add_argument("--pad", type=float, default=0.15, help="how far past the box the crop reaches, as a share of the box")
+    s.add_argument("--timeout", type=int, default=240)
+    s.set_defaults(fn=read.cmd_readback)
+
+    s = sub.add_parser("doctor", help="is this machine set up: packages, fonts, the model endpoint, restore backends (no paid call)")
+    s.add_argument("--image-model", default="gpt-image-2.6-flare"); s.add_argument("--read-model", default="gpt-6.1-sol")
+    s.set_defaults(fn=doctor.cmd_doctor)
+
+    s = sub.add_parser("sfxdescribe", help="measure a source effect and print the style sentence for the image prompt")
+    s.add_argument("source"); s.add_argument("--glyph", required=True, help="stroke mask of the source effect")
+    s.add_argument("--box", help="the crop that will be sent to the model, so sizes are given in the picture it receives")
+    s.add_argument("--target-px", type=int, default=1_000_000)
+    s.add_argument("--view", help="where to save the zoomed look at the effect (default views/sfx-<mask>-zoom.png)")
+    s.set_defaults(fn=verify.cmd_sfxdescribe)
+
+    s = sub.add_parser("style", help="how the source lettering under a mask was set: size, weight, serif or not")
+    s.add_argument("image", help="the SOURCE page"); s.add_argument("--mask", action="append", required=True)
+    s.set_defaults(fn=style.cmd_style)
+
+    s = sub.add_parser("diff", help="what changed between two pages, and was it all inside the allowed masks")
+    s.add_argument("a"); s.add_argument("b"); s.add_argument("--allow", action="append")
+    s.add_argument("--grow", type=float, default=0); s.add_argument("--tol", type=int, default=0)
+    s.add_argument("--heat"); s.add_argument("--json")
+    s.set_defaults(fn=verify.cmd_diff)
+
+    s = sub.add_parser("check", help="numeric check for the classic failures: old lettering left behind, art whited out")
+    s.add_argument("--source", required=True); s.add_argument("--final", required=True)
+    s.add_argument("--glyph", action="append", required=True, help="mask(s) of the source lettering that was removed")
+    s.add_argument("--letters", action="append", help="mask(s) or RGBA layer(s) of the new lettering")
+    s.add_argument("--max-residue", type=int, default=150); s.add_argument("--max-lost", type=int, default=150)
+    s.add_argument("--max-blob", type=int, default=15, help="any single leftover or whited-out blob this big fails the page")
+    s.add_argument("--min-continuity", type=float, default=0.45, help="restored-ink / surrounding-ink ratio below which a region counts as blank")
+    s.add_argument("--heat"); s.add_argument("--json")
+    s.set_defaults(fn=verify.cmd_check)
+
+    a = p.parse_args()
+    if a.cmd == "letter" and not a.dry_run and not a.out:
+        p.error("letter needs --out (or --dry-run)")
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

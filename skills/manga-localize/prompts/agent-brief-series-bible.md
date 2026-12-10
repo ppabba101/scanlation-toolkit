@@ -1,0 +1,61 @@
+# Brief: the series files, and keeping them
+
+Two jobs for ONE strong agent each. Neither letters anything. Method: `SERIES.md` in the
+skill folder (the folder that holds this `prompts/` folder). These briefs are designs
+that have not yet been run on a real series.
+
+## Job A: write the series files (once, before any page is lettered)
+
+Run folder: `<RUN_FOLDER>` (made by `rig/run.py init`: it holds `run.toml`, an empty
+`glossary.json` and `series.md`). Chapters: `<PAGES_FOLDER>`, one folder of page images
+per chapter. The tool is `python <skill folder>/tools/mt.py`.
+
+The operator of this run is responsible for having the right to work on these pages.
+The job runs unattended: put doubts in your report instead of asking. Nothing is
+published or committed; do not open anything outside those two folders and the skill
+folder. You call no model tool: `grid` and `crop` are local.
+
+1. Read the first three chapters in full (grid, then crops), and one chapter in ten after
+   that at a skim: enough to meet the cast, the settings and the lettering the series
+   uses.
+2. Write `glossary.json`: four lists of entries `{"ja": "<source text>", "en": "<the ONE
+   English rendering>", "note": "..."}`:
+   - `characters`: each with ONE English name; in `note`, the reading it comes from, who
+     they are, how they speak (register, dialect, tics; a quirk stays a quirk in
+     English), and how others address them
+   - `terms`: places, techniques, organisations, running jokes, each with ONE rendering
+   - `signs`: signboards, plaques and banners that recur, with how each is set
+   - `effects`: each sound that recurs, with ONE English word; in `note`, what it is the
+     sound of and how it is drawn when that is constant. A sound that means the same
+     thing is the same word in every chapter
+3. Write `series.md`, the rules every page agent is given: honorifics (kept, dropped or
+   mapped, with an example), name order, how stutters, laughter and trailing off are
+   written, and anything about this series a letterer new to it would get wrong. Short:
+   it is added to every brief.
+4. Write `styles.json` (FONTS.md section 2, template in `prompts/styles.template.json`):
+   one style for each KIND of lettering the series uses. One style, one face, one
+   weight. Name styles for the voice, not the look.
+5. Write `synopsis.md`: a cast list, and a paragraph per chapter read.
+
+Report (150 words): cast size, styles, recurring sounds, and what you were unsure of with
+chapter, page and box.
+
+## Job B: keep them (between chapters)
+
+The chapter runner already adds every agent proposal whose source text is new to
+`glossary.json`, and a reviewer's rule locks an entry. What is left for a keeper:
+
+- Skim files (`skim/<chapter>.json`): add their `proposals` to the glossary unless an
+  entry already covers the same source text, and append each `synopsis` to
+  `synopsis.md` under the chapter's heading.
+- Two entries for one thing (the same name proposed twice under different source
+  spellings, an effect given two English words): keep the earlier, and list the pages
+  that used the other so they can be re-lettered, in your report.
+- A correction to an existing rendering: change it ONLY if the page and box cited show
+  it is wrong, never if it is `"locked"`, and list every chapter already lettered that
+  used the old rendering. A style is never changed, only added to: pages are already
+  set in it.
+
+You are the only writer of these files while you work: do it between runs, not while
+page agents are running. Report in 100 words: added, refused (and why), corrections and
+the pages they touch.
