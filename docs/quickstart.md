@@ -12,6 +12,16 @@ python skills/manga-localize/tools/mt.py doctor
 `mt doctor` makes no paid call. It lists what is missing: packages, the model endpoint, where art restoration
 will run, and which agent command-line tools it found.
 
+To prove the endpoint end to end before a run, there is one test that is off unless you ask for it. It draws a
+made-up panel with a Japanese sound effect, asks the image model to re-letter it once, and checks that the call
+was logged once, the reply was saved with a receipt, and nothing outside the crop it sent changed:
+
+```bash
+MT_PAID_SMOKE=1 MT_PAID_SMOKE_KEEP=smoke-out pytest -q -s tests/test_paid_smoke.py   # ONE paid image edit
+```
+
+Then look at `smoke-out/final.png`: the test checks the plumbing, your eyes check the word.
+
 ## 1. The review loop, with no manga and no model (two minutes)
 
 ```bash

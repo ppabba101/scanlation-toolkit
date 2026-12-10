@@ -20,7 +20,7 @@ distributes manga, and the chapter runner will not start until you confirm that 
 | `skills/scan-clean/` | Cleaning and upscaling raw scans before lettering |
 | `rig/` | The chapter runner (`run.py`), an optional scheduler for subscription allowances (`schedule.py`), agent wrappers |
 | `docs/` | Quickstart, review, compute, gateway, scheduling, results |
-| `tests/` | The test suite (no model, no paid call) and the release gate |
+| `tests/` | The test suite (no model, no paid call), one opt-in paid smoke test, and the release gate |
 
 ## How a page is done
 
@@ -46,7 +46,7 @@ model's output is evidence, not truth**: every paid call leaves a receipt and is
 git clone <this repository> && cd scanlation-toolkit
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[restore,dev]"            # numpy, opencv, pillow; torch for local art restoration; pytest
-pytest -q                                  # about a minute, nothing paid
+pytest -q                                  # about a minute, nothing paid (one opt-in paid test is skipped)
 python skills/manga-localize/tools/mt.py doctor
 ```
 
