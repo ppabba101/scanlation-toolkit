@@ -1333,7 +1333,8 @@ def cmd_letter(a) -> None:
     except Exception:  # noqa: BLE001
         pass
     if a.layer_out:
-        letters.save(a.layer_out)
+        from .common import _atomic
+        _atomic(a.layer_out, letters.save)          # makes the folder: work/letters.png used to crash after the page was written
     if a.report:
         write_json(report, a.report)
     if a.debug:

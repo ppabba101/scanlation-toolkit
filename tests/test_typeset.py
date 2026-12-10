@@ -599,3 +599,14 @@ def test_the_page_is_never_set_with_a_break_no_one_would_say(tmp_path):
     row = json.load(open(tmp_path / "out.png.letter.json"))["regions"][0]
     assert row["status"] == "set" and row["hyphenated"], row
     assert "BATTLE-" in row["lines"] and "FIELD" in row["lines"] and not any(x.startswith("TLE") for x in row["lines"]), row["lines"]
+
+
+def test_the_letters_layer_is_written_into_a_folder_that_does_not_exist_yet(tmp_path):
+    """`--layer-out work/letters.png` with no work/ folder crashed after the page had been written."""
+    job(tmp_path, [{"id": "a", "text": "All right", "font": "ComicNeue-Bold.ttf", "shape": {"box": [20, 20, 380, 140]}}])
+    r = mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out/final.png", "--layer-out", "work/deep/letters.png",
+           "--report", "reports/r.json", "--debug", "dbg/d.png")
+    assert r.returncode == 0, r.stdout + r.stderr
+    for made in ("out/final.png", "work/deep/letters.png", "reports/r.json", "dbg/d.png"):
+        assert (tmp_path / made).exists(), made
+    assert Image.open(tmp_path / "work/deep/letters.png").mode == "RGBA"
