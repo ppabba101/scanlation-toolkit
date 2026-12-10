@@ -938,11 +938,15 @@ def resolve_region(raw: dict, job: dict, defaults: dict, styles: dict, base_dir:
     return r, st_def, fpath, like_note
 
 
-def place_in_shape(r: dict, raw: dict, base_dir: str, page_hw: tuple):
+def place_in_shape(r: dict, raw: dict, base_dir: str, page_hw: tuple, job: dict | None = None):
     """Where in its shape a fitted region goes and how much of it the text may cover. Sets the region's centre
-    and the source lettering's area in `r`; returns (shape mask at page scale, what it is centred on, a note)."""
+    and the source lettering's area in `r`; returns (shape mask at page scale, what it is centred on, a note).
+    With the job, a lobe of a joined balloon keeps a wider margin from the cut it shares with its neighbour."""
     H, W = page_hw
     mask = shape_mask(r["shape"], (H, W), base_dir)
+    if job is not None and raw.get("joined_with"):
+        from . import joined
+        mask, r["_cut_margin"] = joined.clear_of_cut(mask, r, raw, job, base_dir, (H, W))
     centred_on = None
     note = ""
     if r.get("center_on") and not r.get("center"):
@@ -1001,6 +1005,21 @@ def cmd_letter(a) -> None:
     i_forms: dict = {}          # face file -> which capital I it offers, for the faces that set capitals with an I in them
     i_unmet: set = set()        # faces with no plain-stroke I that were given a word wanting one
     src: dict = {}              # the source page, read once when a region asks to be set like its source lettering
+    # Lobes of a joined balloon (joined.py) are sized together: each is prepared and fitted here, from the whole
+    # job whatever --only selects, and the loop below takes its fit from this.
+    from . import joined
+    lobes: dict = {}
+    for raw in job["regions"]:
+        if joined.eligible(raw) and joined.partners(raw, job):
+            require_styles([raw], styles, sheets, base_dir)        # a neighbour fitted in a default face would set the size wrongly
+            l_r, l_st, l_fpath, l_like = resolve_region(raw, job, defaults, styles, base_dir, (H, W), src)
+            l_r["_acronyms"] = acronyms
+            l_mask, l_centred, l_cover = place_in_shape(l_r, raw, base_dir, (H, W), job)
+            lobes[raw["id"]] = {"raw": raw, "r": l_r, "st_def": l_st, "fpath": l_fpath, "like_note": l_like, "mask": l_mask,
+                                "centred_on": l_centred, "cover_note": l_cover}
+    for group in joined.groups(lobes):
+        for rid, plan in (joined.size_together(group, lobes) or {}).items():
+            lobes[rid]["plan"] = plan
     # Glosses (gloss.py): English set beside lettering left as drawn. Every gloss in the job is laid out, in job
     # order, whether or not this run draws it, so one re-lettered alone lands where it did with the rest.
     gloss_ground, gloss_cfg, gloss_placed = None, None, []
@@ -1031,7 +1050,11 @@ def cmd_letter(a) -> None:
             report.append({"id": raw["id"], "status": "skipped"})
             continue
         st_key = raw.get("style")
-        r, st_def, fpath, like_note = resolve_region(raw, job, defaults, styles, base_dir, (H, W), src)
+        lobe = lobes.get(raw["id"])
+        if lobe:
+            r, st_def, fpath, like_note = lobe["r"], lobe["st_def"], lobe["fpath"], lobe["like_note"]
+        else:
+            r, st_def, fpath, like_note = resolve_region(raw, job, defaults, styles, base_dir, (H, W), src)
         faces_used.add(fpath)
         r["_acronyms"] = acronyms
         if r.get("caps", True) and r.get("plain_i", True) and "I" in (r["text"] + " ".join(r.get("lines") or [])).upper():
@@ -1100,7 +1123,10 @@ def cmd_letter(a) -> None:
                                           f" Set it ON the surface: replace \"shape\" with \"quad\": \"auto\" (corners from the source lettering), or use `mt quad` for the board's own corners.")
                 except Exception:  # noqa: BLE001
                     pass
-            mask, centred_on, cover_note = place_in_shape(r, raw, base_dir, (H, W))
+            if lobe:
+                mask, centred_on, cover_note = lobe["mask"], lobe["centred_on"], lobe["cover_note"]
+            else:
+                mask, centred_on, cover_note = place_in_shape(r, raw, base_dir, (H, W), job)
             like_note += cover_note
             sys_, sxs_ = np.nonzero(mask)
             shape_c = ((sxs_.min() + sxs_.max()) / 2, (sys_.min() + sys_.max()) / 2) if len(sxs_) else (0, 0)
@@ -1111,14 +1137,21 @@ def cmd_letter(a) -> None:
             if S != 1.0:
                 mask = cv2.resize(mask.astype(np.uint8), (canvas.size[0], canvas.size[1]), interpolation=cv2.INTER_NEAREST) > 0
             centred_first = centred_on
-            fit, centred_on, hyph_note, r, short_note = choose_wording(r, raw, mask_fit, fpath, centred_first)
+            plan = (lobe or {}).get("plan")
+            if plan:                # one size with the other lobes of its balloon, worked out before this loop
+                fit, centred_on, hyph_note, r, short_note = plan["result"]
+                fit = dict(fit)
+            else:
+                fit, centred_on, hyph_note, r, short_note = choose_wording(r, raw, mask_fit, fpath, centred_first)
             # Is it far under the size of what it replaces, and can the typesetter itself do better? Decided here,
             # at page scale, and written into the report as fields: nobody reads the verdict out of a sentence.
             small, remedy = False, None
             if fit is not None:
                 small = small_for_source(fit["size"], (r.get("_like") or {}).get("glyph"), shape_wh, bool(r.get("rotate")))
                 if small:
-                    remedy = larger_setting(r, raw, mask_fit, fpath, centred_first, fit)
+                    # (a lobe sized with its neighbours is compared at the width and largest size they share)
+                    remedy = larger_setting(r, raw if not plan or raw.get("scale_x") else {**raw, "scale_x": plan["scale_x"]},
+                                            mask_fit, fpath, centred_first, fit)
             # Scale LAST, after every way of finding a fit. The condensing fallback above used to
             # run after this step, so on a 2x page a region it rescued was drawn at 1x size and 1x
             # position: an empty balloon and tiny text toward the top-left corner of the page.
@@ -1212,7 +1245,12 @@ def cmd_letter(a) -> None:
             report.append({"id": r["id"], "status": "set", "mode": "fit", "size": round(fit["size"] / S, 1),
                            "lines": [ln.upper() for ln in fit["lines"]] if r.get("caps", True) else fit["lines"],
                            "slack": fit["slack"], "font": os.path.basename(fpath),
-                           "centred_on": centred_on or "shape", "offset_from_shape_centre": off,
+                           "centred_on": (joined.centred_label(centred_on, raw, (plan or {}).get("with") or []) if lobe
+                                          else centred_on or "shape"), "offset_from_shape_centre": off,
+                           "joined_with": list(raw.get("joined_with") or []) if lobe else None,
+                           "sized_with": (plan or {}).get("with") if lobe else None,
+                           "shared_size": round(plan["size"], 1) if plan else None,
+                           "cut_margin": r.get("_cut_margin") if lobe else None,
                            "like": like_note + (f", condensed to {int(fit['sx'] * 100)}% width" if fit.get("sx", 1.0) != 1.0 else ""),
                            # the horizontal scale, under this one name (1.0 is the face's own width); the distance
                            # from one baseline to the next; the box of the drawn ink

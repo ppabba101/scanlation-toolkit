@@ -159,7 +159,7 @@ def cmd_capacity(a) -> None:
         letter.require_styles([raw], styles, sheets, base_dir)     # measured in a default face it would promise the wrong room
         r, st_def, fpath, _ = letter.resolve_region(raw, job, defaults, styles, base_dir, (H, W), src)
         r["_acronyms"] = acronyms
-        mask, centred_on, _ = letter.place_in_shape(r, raw, base_dir, (H, W))
+        mask, centred_on, _ = letter.place_in_shape(r, raw, base_dir, (H, W), job)      # a lobe keeps its wider margin at the cut
         if not mask.any():
             die(f"region {raw['id']}: its shape is empty on this {W}x{H} page; check the mask file or the shape's coordinates")
         top = float(r["max_size"])
