@@ -470,3 +470,37 @@ def test_lines_are_checked_against_the_glossary_and_a_rules_own_sweep_is_not_ask
 def test_a_rule_made_by_the_reviewer_is_not_asked_about_again_by_the_glossary_check(rv):
     rv.rule("Kosaku", was=["Kousaku"], section="characters")
     assert rv.index([])[1] == 0
+
+
+def test_a_line_set_like_its_source_names_the_source_page_when_it_is_gone(tmp_path):
+    from PIL import Image, ImageDraw
+    d = tmp_path / "ch1" / "p001"
+    make_page(str(d))
+    m = Image.new("L", (640, 800), 0)
+    ImageDraw.Draw(m).rectangle((150, 120, 180, 180), fill=255)
+    m.save(d / "masks" / "b1.text.png")
+    job = json.load(open(d / "job.json"))
+    job["regions"][0]["like"] = "masks/b1.text.png"                  # as an agent's job has it: sized from the source lettering
+    json.dump(job, open(d / "job.json", "w"))
+    rv = review.Review(str(tmp_path / "run"))
+    rv.index([str(d)])
+    os.rename(d / "source.png", tmp_path / "original.png")           # a page folder whose source was cleared away
+    rv.set_page("ch1/p001", source=str(tmp_path / "original.png"))
+    n = rv.new_note("ch1/p001", "wording", "b1", replace="GOOD MORNING")
+    assert rv.apply(n["id"]) == "failed"
+    say = rv.note(n["id"])["history"][-1]["say"]
+    assert str(d / "source.png") in say and str(tmp_path / "original.png") in say and "apply the note again" in say
+    Image.open(tmp_path / "original.png").save(d / "source.png")
+    assert rv.apply(n["id"]) == "applied", rv.note(n["id"])["history"]
+
+
+def test_prune_drops_the_page_folders_copy_of_a_source_kept_elsewhere(rv, tmp_path):
+    import shutil
+    d = tmp_path / "ch1" / "p001"
+    shutil.copy2(d / "source.png", tmp_path / "original.png")
+    rv.set_page("ch1/p001", source=str(tmp_path / "original.png"))
+    rv.approve("ch1/p001")
+    rv.approve("ch1/p002")
+    assert rv.prune() > 0
+    assert not (d / "source.png").exists() and (tmp_path / "original.png").exists()
+    assert (tmp_path / "ch1" / "p002" / "source.png").exists(), "a page whose listed source IS the folder's file keeps it"

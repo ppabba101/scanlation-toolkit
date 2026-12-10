@@ -111,8 +111,9 @@ What the runner does and does not do:
 - With `[pack] preset` set it packs each finished chapter into a reader archive, labelled as machine translation
   with how far a person's review has gone, and checks the archive against the finished pages:
   [library.md](library.md).
-- It keeps each page's cleaned plate and raw image replies until you approve the page (`review.py prune` drops
-  them), so most corrections cost nothing. Budget roughly 5 MB a page for that; the figure is an estimate.
+- It keeps each page's cleaned plate, raw image replies and a PNG copy of its source until you approve the page
+  (`review.py prune` drops them), so most corrections cost nothing. Budget roughly 5 MB a page for the plate and
+  the replies, and the size of the page again for the source copy; the figures are estimates.
 
 ## 4. Scans first?
 

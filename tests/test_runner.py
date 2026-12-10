@@ -72,7 +72,8 @@ def test_a_finished_page_keeps_what_a_free_fix_needs_and_is_listed_for_review(tm
     rig.Run(str(root)).run()
     d = root / "groups" / "ch1-01" / "p001"
     assert (d / "work" / "plate.png").exists() and (d / "model" / "s1.v1.raw.png").exists() and (d / "model" / "s1.letters.png").exists()
-    assert not (d / "views").exists() and not (d / "model" / "s1.crop.png").exists() and not (d / "source.png").exists()
+    assert not (d / "views").exists() and not (d / "model" / "s1.crop.png").exists() and not (d / "final.png").exists()
+    assert (d / "source.png").exists(), "a line set like its source lettering is measured on the source again when it is re-set"
     pages = json.load(open(root / "review" / "pages.json"))
     assert [p["id"] for p in pages] == ["ch1/001", "ch1/002"]
     p = pages[0]
@@ -84,7 +85,7 @@ def test_without_keep_for_review_the_working_images_go(tmp_path):
     root = make_run(tmp_path, chapters=(("ch1", 1),), keep_for_review="false")
     rig.Run(str(root)).run()
     d = root / "groups" / "ch1-01" / "p001"
-    assert not (d / "work" / "plate.png").exists() and not (d / "model" / "s1.v1.raw.png").exists()
+    assert not (d / "work" / "plate.png").exists() and not (d / "model" / "s1.v1.raw.png").exists() and not (d / "source.png").exists()
     assert (d / "model" / "s1.letters.png").exists() and (d / "job.json").exists()
 
 

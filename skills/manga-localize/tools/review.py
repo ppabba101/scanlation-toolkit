@@ -480,6 +480,15 @@ class Review:
         if n["kind"] in ("wording", "term") and norm(r.get("text")) != norm(n.get("en_was")):
             self.status(nid, "stale", by="apply", say="the line has changed since the note was written")
             return "stale"
+        if r.get("like"):                                           # set like its source lettering: the typesetter measures the source again
+            sp = os.path.join(d, str(job.get("source") or "source.png"))
+            if not os.path.exists(sp):
+                orig = self.at(p, "source") if p.get("source") else None
+                self.status(nid, "failed", by="apply", say=f"the page's source is not at {sp}, and this line is set like its source lettering, "
+                            "which the typesetter measures there: put the source page back at that path"
+                            + (f" (a PNG copy of {orig})" if orig and os.path.exists(orig) and os.path.realpath(orig) != os.path.realpath(sp) else "")
+                            + " and apply the note again")
+                return "failed"
         cur = rgb(final)
         hw = cur.shape[:2]
         lt = load(os.path.join(d, "final.png.letter.json")) or {}
@@ -1023,7 +1032,8 @@ class Review:
         return jid, self.ingest(jid)
 
     def prune(self):
-        """Approved pages give up what was kept for fixing them: the cleaned plate and the raw image replies."""
+        """Approved pages give up what was kept for fixing them: the cleaned plate, the raw image replies and the page
+        folder's copy of the source (never the source the page list itself names)."""
         v, freed = self.verdicts(), 0
         for p in self.pages():
             if not self.approved(p, v):
@@ -1035,6 +1045,9 @@ class Review:
             if (under and os.path.realpath(under).startswith(os.path.realpath(d) + os.sep) and os.path.realpath(under) != source
                     and not os.path.basename(under).startswith(("final.", "source."))):
                 files.append(under)
+            copy = os.path.realpath(os.path.join(d, str((load(os.path.join(d, "job.json")) or {}).get("source") or "source.png")))
+            if source and os.path.exists(source) and copy != source and copy.startswith(os.path.realpath(d) + os.sep):
+                files.append(copy)                                  # the original is where the page list says: this is a copy of it
             for f in files:
                 if os.path.isfile(f):
                     freed += os.path.getsize(f)

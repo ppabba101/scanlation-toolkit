@@ -93,7 +93,7 @@ group_pages = 4            # pages one agent does in one job
 workers = 2                # agents at a time
 max_minutes = 150          # a group still running after this is stopped and filed as failed
 min_free_gb = 6            # no new group is started with less free disk than this
-keep_for_review = true     # keep each page's cleaned plate and raw image replies so a reviewer's fix is free
+keep_for_review = true     # keep each page's source, cleaned plate and raw image replies so a reviewer's fix is free
 max_paid_calls = 0         # stop starting groups once this run's agents have made this many image-model and
                            # reader calls (they cost money); 0 = no cap. Agent tokens are not counted here.
 translation_check = 0      # 0 = off. N = on every Nth page of a chapter (1 = every page) a second model, which should be
@@ -510,11 +510,15 @@ class Run:
         return flags
 
     def keep(self, d):
-        """Trim a finished page folder. Previews always go. With keep_for_review the cleaned plate the typesetter ran on
-        and the raw image replies stay, so a later fix to one region needs no model call."""
+        """Trim a finished page folder. Previews always go. With keep_for_review the cleaned plate the typesetter ran on,
+        the raw image replies and the page's source stay, so a later fix to one region needs no model call: the
+        typesetter reads the source again for any line that is set like its source lettering."""
         keep_all = bool(self.cfg["run"]["keep_for_review"])
         underlay = (load(os.path.join(d, "final.png.letter.json"), {}) or {}).get("image") if keep_all else None
         underlay = os.path.realpath(underlay) if underlay else None
+        job = load(os.path.join(d, "job.json"), {}) if keep_all else {}
+        source = (job.get("source") if isinstance(job, dict) and isinstance(job.get("source"), str) else "") or "source.png"
+        kept = {underlay, os.path.realpath(os.path.join(d, source))} if keep_all else set()   # (join leaves an absolute path as it is)
         for sub in ("views", "prompts"):
             shutil.rmtree(os.path.join(d, sub), ignore_errors=True)
         for sub in ("model", "work"):
@@ -522,12 +526,12 @@ class Run:
                 f = os.path.join(d, sub, name)
                 if not os.path.isfile(f) or name.endswith(".json") or "letters" in name:
                     continue
-                if keep_all and (name.endswith(".raw.png") or os.path.realpath(f) == underlay):
+                if keep_all and (name.endswith(".raw.png") or os.path.realpath(f) in kept):
                     continue
                 os.remove(f)
         for name in ("source.png", "final.png", "final@2x.png"):    # the original is in the pages folder, the result in out/
             f = os.path.join(d, name)
-            if os.path.exists(f) and os.path.realpath(f) != underlay:
+            if os.path.exists(f) and os.path.realpath(f) not in kept:
                 os.remove(f)
 
     def finish(self, g):
