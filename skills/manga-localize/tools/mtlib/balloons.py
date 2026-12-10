@@ -23,7 +23,8 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .common import die, dilate, erode, fill_holes, gray, load_rgb, save_mask, save_rgb, tint, write_json
-from .view import _font, ruler_view
+from . import budget
+from .view import LABEL_GAP, _font, ruler_view, save_view
 
 
 def _limit(box, shape, k=1.3):
@@ -445,13 +446,16 @@ def cmd_balloons(a) -> None:
                                                   layer_out=os.path.join(base, "work", "letters.png") if sc == 1.0 else None,
                                                   report=None, debug=None))
     if a.preview:
+        fit = budget.fit(a, img.shape[1], img.shape[0], a.preview_scale)
+        ps = fit.scale
         vis = tint(img, all_text, (255, 40, 40), 0.55)
-        vis[edges] = (255, 0, 170)
-        view = ruler_view(vis, 0, 0, a.preview_scale, 50, False)
+        vis[dilate(edges, 0.5 / ps) if ps < 0.8 else edges] = (255, 0, 170)       # a 1 px outline fades when the page is reduced
+        view = ruler_view(vis, 0, 0, ps, 50 if 50 * ps >= LABEL_GAP else None, False)
         d = ImageDraw.Draw(view)
         f = _font(13)
-        for rid, cx, top in labels:
-            d.text((40 + cx * a.preview_scale - 8, 18 + top * a.preview_scale - 15), rid, fill=(0, 90, 200), font=f,
+        for rid, cx, top in labels:                       # ids are drawn on the fitted view, at their full size
+            d.text((40 + cx * ps - 8, 18 + top * ps - 15), rid, fill=(0, 90, 200), font=f,
                    stroke_width=2, stroke_fill=(255, 255, 255))
-        view.save(a.preview)
         print(f"preview (red = lettering to be painted out, magenta = balloon interior) -> {a.preview}")
+        save_view(view, a.preview, fit, more="To see one balloon up close: `mt crop <the cleaned page> --box x0,y0,x1,y1 "
+                                             "--mask masks/<id>.text.png --mask masks/<id>.int.png`.")

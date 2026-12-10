@@ -401,7 +401,10 @@ def cmd_quad(a) -> None:
     if a.preview:
         x0, y0 = max(0, int(q[:, 0].min() - 60)), max(0, int(q[:, 1].min() - 60))
         x1, y1 = min(Ww, int(q[:, 0].max() + 60)), min(Hh, int(q[:, 1].max() + 60))
-        sc = float(a.scale)
+        from . import budget
+        from .view import save_view
+        fit = budget.fit(a, x1 - x0, y1 - y0, float(a.scale), frame=(0, 0))
+        sc = fit.scale                                              # the grid and corner names are drawn after this scaling
         sub = cv2.resize(img[y0:y1, x0:x1], None, fx=sc, fy=sc, interpolation=cv2.INTER_LANCZOS4 if sc > 1 else cv2.INTER_AREA)
         im = Image.fromarray(sub).convert("RGBA")
         ov = Image.new("RGBA", im.size, (0, 0, 0, 0))
@@ -421,7 +424,7 @@ def cmd_quad(a) -> None:
         dr.line([a0, a1], fill=(0, 160, 60, 220), width=2)
         dr.ellipse([a1[0] - 5, a1[1] - 5, a1[0] + 5, a1[1] + 5], fill=(0, 160, 60, 255))
         im.alpha_composite(ov)
-        os.makedirs(os.path.dirname(os.path.abspath(a.preview)), exist_ok=True)
-        im.convert("RGB").save(a.preview)
+        save_view(im, a.preview, fit, more="The grid is drawn on the reduced picture and is still exact. For the surface's "
+                                           "own detail, look at it with `mt crop IMAGE --box x0,y0,x1,y1`.")
         print(f"  preview {a.preview}: the pink grid must lie ON the surface (its lines along the surface's own edges); "
               f"TL is where the first letter's top-left goes, the green line runs from the text's top to its bottom (dot).")

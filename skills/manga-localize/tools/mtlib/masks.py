@@ -11,7 +11,8 @@ from PIL import Image, ImageDraw
 
 from .common import (die, dilate, erode, fill_holes, gray, load_mask, load_rgb,
                      parse_box, parse_ids, parse_pts, save_mask, tint)
-from .view import _font, ruler_view
+from . import budget
+from .view import _font, ruler_view, save_view
 
 
 def _poly_mask(shape, pts) -> np.ndarray:
@@ -20,12 +21,13 @@ def _poly_mask(shape, pts) -> np.ndarray:
     return m > 0
 
 
-def _preview(img, mask, box, comps, out, scale=None):
+def _preview(img, mask, box, comps, out, scale=None, a=None):
     x0, y0, x1, y1 = box
     pad = 12
     h, w = img.shape[:2]
     bx0, by0, bx1, by1 = max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)
-    scale = scale or max(1.0, min(6.0, round(900 / max(bx1 - bx0, by1 - by0), 1)))
+    fit = budget.fit(a, bx1 - bx0, by1 - by0, scale or max(1.0, min(6.0, round(900 / max(bx1 - bx0, by1 - by0), 1))))
+    scale = fit.scale                       # the ids below are drawn on the fitted view, at their full size
     tinted = tint(img, mask)
     view = ruler_view(tinted[by0:by1, bx0:bx1], bx0, by0, scale, None, False)
     d = ImageDraw.Draw(view)
@@ -35,7 +37,7 @@ def _preview(img, mask, box, comps, out, scale=None):
         cy = 18 + (c["cy"] - by0) * scale
         col = (0, 110, 0) if c["kept"] else (150, 150, 150)
         d.text((cx - 4, cy - 6), str(c["id"]), fill=col, font=f, stroke_width=2, stroke_fill=(255, 255, 255))
-    view.save(out)
+    save_view(view, out, fit)
 
 
 def cmd_ink(a) -> None:
@@ -120,8 +122,8 @@ def cmd_ink(a) -> None:
             flag = "keep" if c["kept"] else "drop"
             print(f"  #{c['id']:<3} {flag}  bbox {c['bbox']}  area {c['area']}" + ("  touches-box-edge" if c["border"] else ""))
     if a.preview:
-        _preview(img, out, box, comps, a.preview)
         print(f"preview -> {a.preview} (kept ids green, dropped grey)")
+        _preview(img, out, box, comps, a.preview, a=a)
 
 
 def cmd_flood(a) -> None:
@@ -171,8 +173,8 @@ def cmd_flood(a) -> None:
         print(f"WARNING: region covers {frac:.1%} of the page — the flood probably leaked through a gap "
               f"in the outline. Lower --tol, add --box, or draw the shape with `shape`.")
     if a.preview:
-        _preview(img, region, bbox, [], a.preview)
         print(f"preview -> {a.preview}")
+        _preview(img, region, bbox, [], a.preview, a=a)
 
 
 def cmd_shape(a) -> None:
@@ -219,8 +221,8 @@ def cmd_shape(a) -> None:
     else:
         print(f"WARNING: empty mask -> {a.out}")
     if a.preview and m.any():
-        _preview(load_rgb(a.like), m, [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1], [], a.preview)
         print(f"preview -> {a.preview}")
+        _preview(load_rgb(a.like), m, [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1], [], a.preview, a=a)
 
 
 def cmd_hollowmask(a) -> None:
@@ -300,9 +302,8 @@ def cmd_hollowmask(a) -> None:
     print(f"hollow effect: {found} of {len(seeds)} bodies, body {int(body.sum())} px + outline {int(outline.sum())} px, "
           f"bbox [{xs.min()},{ys.min()},{xs.max() + 1},{ys.max() + 1}] -> {a.out}")
     if a.preview:
-        from .view import ruler_view
-        from .common import tint
         x0, y0, x1, y1 = max(0, xs.min() - 30), max(0, ys.min() - 30), min(w, xs.max() + 30), min(h, ys.max() + 30)
         v = tint(tint(img[y0:y1, x0:x1], body[y0:y1, x0:x1], (40, 170, 70), 0.5), outline[y0:y1, x0:x1], (220, 40, 40), 0.6)
-        ruler_view(v, x0, y0, max(1.0, min(4.0, round(900 / max(x1 - x0, y1 - y0), 1))), None, False).save(a.preview)
+        fit = budget.fit(a, x1 - x0, y1 - y0, max(1.0, min(4.0, round(900 / max(x1 - x0, y1 - y0), 1))))
         print(f"preview (bodies green, outline red) -> {a.preview}")
+        save_view(ruler_view(v, x0, y0, fit.scale, None, False), a.preview, fit)

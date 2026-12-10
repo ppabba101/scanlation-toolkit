@@ -72,17 +72,19 @@ by expanding a variable.
 
 | | command | what it is for |
 |---|---|---|
-| look | `grid`, `crop --box [--mask]`, `sheet a b [c]` | coordinates, zooms with rulers, side-by-sides |
+| look | `grid`, `crop --box [--mask] [--rotate]`, `sheet a b [c]` | coordinates, zooms with rulers (or turned, to read slanted lettering level), side-by-sides |
+| | `tiles SRC FINAL --regions` | every region on numbered sheets, source beside result: the final check, and a reviewer's view |
 | select | `ink --box` | thresholds ink and **numbers the components**; keep/drop by id. `--min-stroke N` keeps brush strokes and drops thin lines; `--tips N` follows frayed stroke tips |
 | | `hollowmask --seed` | a hollow effect (white bodies in a dark outline), one seed point per body |
 | | `flood --seed`, `shape --like PAGE --poly/--rect/--ellipse/--brush` | a balloon interior or black burst; a mask drawn by hand, with `--add/--sub/--intersect/--erode/--dilate` |
 | | `union` | several masks into one |
+| | `probe --at "x,y"` | what is at a page point, before it is used as a seed or a pick: grey level, ink or paper, distance to the nearest stroke, inside which masks; `--out` draws the point on a view |
 | clean | `balloons --regions` | every balloon in one go: finds lettering and interior, paints out, writes masks and `job.json` (BUBBLES.md) |
 | | `restore --mask` | LaMa: erase under the mask, continue the art |
 | | `fill --mask` | flat tone (white balloon paper, a black burst) |
 | | `whiten`, `deyellow` | scan grain in an area meant to be white; an uneven paper cast on a colour story page |
 | | `paint --ops` | hand painting: lines, polygons, clone-stamp, restore-from-source |
-| letter | `sfxdescribe` | measures a source effect and saves a 6x view, for the prompt |
+| letter | `sfxdescribe` | measures a source effect and saves a zoomed view (up to 6x), for the prompt |
 | | `edit` | image-model lettering of one sound effect, composited as whole letter components |
 | | `quad --mask / --pts` | the four corners of lettering that lies on a surface in perspective, for a region's `"quad"` |
 | | `style --mask` | measured size and weight of source lettering |
@@ -92,6 +94,22 @@ by expanding a variable.
 | | `sfxstyle` | does a new effect match the one it replaces: footprint, fill, stroke weight |
 | | `secondread`, `readback` | what another model family sees on the page; whether an English effect reads in English order |
 | | `stylecheck CHAPTER` | which style or face each page of a chapter used, and where pages disagree |
+
+**How large a view is.** A picture you open is not always the size it was written: a
+large image is reduced somewhere before a vision model receives it, and nothing says
+so. So every picture these tools write for looking at (`grid`, `crop`, `sheet`, `tiles`, each
+`--preview`) is fitted to a view budget first, and its rulers, ids and numbers are drawn
+afterwards, at full size. Each command prints what it wrote, for example `view 890x1292
+px at 0.424x the page (1 view px = 2.36 page px)`, and a `REDUCED` line when the budget
+made the picture smaller than you asked for. Read that line. At 0.4x a 20 px character
+is 8 px tall: such a view FINDS things, it does not read or judge them. To read or judge,
+crop a smaller box; the `REDUCED` line says how large a box still shows at the scale you
+asked for. Ruler numbers are page pixels at every scale. The budget is `MT_VIEW_MAX` in
+the environment, or `--view-max` on one command: a longest edge in px (`1568`), a pixel
+count (`1.15mp`), both (`1568,1.15mp`, the default) or `none`. The default is a
+conservative stated limit, not a measurement of your model: `docs/views.md`. Masks,
+plates, lettering layers and pages are never resized, and a heat map stays page size
+because it lines up with the page: look at it through `crop`.
 
 ## The loop
 
@@ -119,6 +137,14 @@ panels either side of it. Where the page does not settle one of the three, write
 cook"`), instead of a guess. English with the wrong "he" or "you" in it reads just as
 well, so a guess cannot be caught later; an `unclear` becomes a question the human
 reviewer answers (`review.py index`).
+
+Lettering on a slant or on its side is misread when read tilted: `crop --box … --rotate
+DEG` turns the crop so it reads level. DEG is the lettering's own angle,
+counter-clockwise (20 climbs to the right, 90 reads up the page, -90 down it), the same
+number a region's `"rotate"` takes, so the angle that levels the view is the angle to
+set the English at. A turned view has labelled corners, not rulers: read it, then take
+coordinates from the same crop without `--rotate`. Upright characters stacked in a
+column need no turning.
 
 **Lettering or streak?** Compare texture, not shape. Speed lines are thin, ruled and
 clean. A thick mark with the same brush texture as lettering you have already found is
@@ -169,7 +195,11 @@ game's title on a screen) are translated.
    body, closes small outline gaps (`--gap`), reports a leak per body and adds the
    outline. A body that touches the page or box edge is reported as leaked: draw it
    with `shape --poly`. Thick outline ends stick out past the mask: dilate until the
-   tinted preview covers every stroke.
+   tinted preview covers every stroke. A seed or a pick point read off a view can be a
+   few pixels out, and a seed that lands on the outline selects the outline: before a
+   `hollowmask`, a `flood` or an `edit --keep-at`, `probe SRC --at "x,y;x,y" --out
+   views/seeds.png` says for each point whether it is on ink or paper and how far the
+   nearest stroke is, and shows the points on a crop.
 2. **Plate: ONE restore.** Build the masks for every effect and every piece of loose
    text on the page first, `union` them, look at the union tinted over `source.png`
    (`crop --mask`), and only then `restore <page so far> --mask all.png --out
@@ -181,7 +211,9 @@ game's title on a screen) are translated.
    `--reuse`, which is free. `restore` warns when it is patching a plate.
 3. **Describe, then letter, per effect.** `sfxdescribe SRC --glyph <its stroke mask>
    --box <the crop you will send>` prints the effect's size, stroke thickness and fill
-   and saves a 6x view. OPEN the view and answer its questions from the picture. Fill
+   and saves a zoomed view, saying at what scale. OPEN the view and answer its questions
+   from the picture; if it says the view was REDUCED, crop one letter at 6x as it tells
+   you, because fill and edge cannot be judged below that. Fill
    in `prompts/sfx-replace.txt` (worked prompts for each kind of construction:
    `prompts/sfx-examples.md`), then
 
@@ -376,8 +408,19 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    dark under a hollow effect. Look at every sizeable blob it lists beside the source
    at 2x: a fragment of old lettering is fixed by
    the one-restore rule; art that carries on, or the outline of your own new effect, is
-   noted in one line of the report.
-3. Zoom every region yourself at 3–4×. Do not judge at 1×.
+   noted in one line of the report. `mt tiles source.png final.png --regions
+   inventory.json --failed work/check.json --out views/failed.png` lays out everything it
+   flagged in one picture, each place outlined in red on the result, including places
+   that lie in no region you listed.
+3. Look at every region. `mt tiles source.png final.png --regions inventory.json
+   --regions job.json --out views/tiles.png` puts each one on numbered sheets, source
+   beside result, and prints an index: tile number, region id, its box, the area shown
+   and the scale. Open every sheet it names. For each tile: is the Japanese gone, is the
+   English there, in the right place, about the size of what it replaces, spelled as in
+   the job? A region the index lists with no box was not shown: give it a box. A tile
+   is for finding, and it is smaller than a 4x crop: then `crop` at 3–4× every effect,
+   every tile the index marks as shown smaller, any small type, and anything that looked
+   doubtful. Do not judge fine residue or letterforms from a tile, or from any view at 1×.
 4. **Second read of the finished page.** `mt secondread final.png --out
    work/secondread-final.json` lists only non-English lettering still showing. Crop
    every piece it lists at 3x beside the source; a leftover is masked and replaced, and
@@ -394,7 +437,9 @@ on the surface and recedes with it. `quad` is for lettering that was TYPE on a s
    the first letter at the left end or the top. `not confirmed` is weaker: the reader
    misreads small letters, so spell that effect back yourself from a 2x crop.
 6. **The first pass is never the finished page.** Before reporting, look at the whole
-   page at 1× beside the source, then each panel row at 2×, and write down what a
+   page beside the source (`sheet`: it prints the scale it could give; two whole
+   scans in one picture are usually well under 1×, so this look is for layout), then each
+   panel row at 2× (`sheet --box`), and write down what a
    reader would see: leftover Japanese, ghosts of erased text, mush, tiny text, text
    touching an effect, see-through letters, repeats that do not match, misspellings.
    Fix, look again, and stop only when the list is empty or what is left is beyond
@@ -417,7 +462,8 @@ proposed note), so do not reword a line on its word alone and do not run it agai
 clear a finding. A reply that does not parse is an error, not a clean page; `--reuse`
 reads the saved reply again for free.
 
-If you give the page to other readers (subagents), give them pre-cut tiles, tell them
+If you give the page to other readers (subagents), give them pre-cut tiles (the sheets
+from `mt tiles`, or crops), tell them
 to use only their file-reading tool, and never tell a reader what you think the page
 says. Report what you checked and what you did not; a page with a known flaw is
 delivered with the flaw named.
