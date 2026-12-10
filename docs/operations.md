@@ -49,7 +49,9 @@ What to know:
 - For Claude Code the per-model table (`modelUsage`) is used, which includes subagents. A session that is resumed
   reports its whole total again, so only the last result of each session is counted.
 - The image-model and reader calls that the page tools make are not agent tokens and are not in these figures.
-  They are counted as calls (`max_paid_calls`, and `paid calls` in `run.py status`).
+  They are counted as calls (`max_paid_calls`, and `paid calls` in `run.py status`). A group put back with
+  `requeue`, or run again after its runner died, keeps the count of the attempt it replaces: those calls were
+  made, so they still count toward the cap of the run they were made in and still show in `status`.
 
 ### Money, only from your own prices
 

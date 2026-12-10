@@ -71,5 +71,24 @@ def test_a_reviewers_rename_keeps_the_characters_cast_sheet_and_locks_it(tmp_pat
     rv.rule("Mio", was=["Myo"], section="characters")
     doi, mio = json.load(open(rv.glossary_path()))["characters"]
     assert doi == {"ja": "ドイ", "en": "Doi", "pronoun": "he"}
-    assert mio == {"ja": "", "en": "Mio", "was": ["Myo"], "locked": True, "by": "reviewer", "pronoun": "she", "first_person": MIO["first_person"],
-                   "speech": MIO["speech"], "address": MIO["address"], "voice": MIO["voice"], "cast_from": {"speech": "ch1-01"}}
+    assert mio == {"ja": "ミオ", "en": "Mio", "was": ["Myo"], "locked": True, "by": "reviewer", "note": MIO["note"], "pronoun": "she",
+                   "first_person": MIO["first_person"], "speech": MIO["speech"], "address": MIO["address"], "voice": MIO["voice"],
+                   "cast_from": {"speech": "ch1-01"}}
+
+
+def test_a_rule_keeps_every_field_of_the_entry_it_replaces_that_it_was_not_asked_to_change(tmp_path):
+    rv = review.Review(str(tmp_path / "run"))
+    old = {"ja": "ドイ", "en": "Doy", "note": "the captain", "variants": ["Doi-san", "Doi", "Cap"], "was": ["Doee"], "from": "ch1-01", "pronoun": "he"}
+    review.dump({"characters": [old, {"ja": "ミオ", "en": "Mio", "note": "the lead"}], "terms": [{"ja": "鐘", "en": "the bell", "note": "ship's bell"}]},
+                rv.glossary_path())
+    rv.rule("Doi", was=["Doy"], section="characters")              # the rule names the wrong rendering only
+    mio, doi = json.load(open(rv.glossary_path()))["characters"]
+    assert mio == {"ja": "ミオ", "en": "Mio", "note": "the lead"}, "an entry the rule is not about is untouched"
+    assert doi == {"ja": "ドイ", "en": "Doi", "was": ["Doee", "Doy"], "locked": True, "by": "reviewer", "note": "the captain",
+                   "variants": ["Doi-san", "Cap"], "from": "ch1-01", "pronoun": "he"}
+    rv.rule("the Bell", ja="鐘", section="terms")                   # found by its Japanese; a new Japanese spelling replaces the old one
+    assert json.load(open(rv.glossary_path()))["terms"] == [{"ja": "鐘", "en": "the Bell", "was": [], "locked": True, "by": "reviewer", "note": "ship's bell"}]
+    rv.rule("Dooy", was=["Doi", "Cap"], ja="土井", section="characters")   # what the rule does state replaces what was there
+    doi = json.load(open(rv.glossary_path()))["characters"][-1]
+    assert doi["ja"] == "土井" and doi["en"] == "Dooy" and doi["was"] == ["Doee", "Doy", "Doi", "Cap"] and doi["variants"] == ["Doi-san"]
+    assert doi["note"] == "the captain" and doi["pronoun"] == "he" and len(json.load(open(rv.glossary_path()))["characters"]) == 2

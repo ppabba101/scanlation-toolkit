@@ -10,20 +10,16 @@ it can be wrong.
 """
 from __future__ import annotations
 
-import base64
 import io
 import json
-import time
 import os
 import re
-import urllib.error
-import urllib.request
 
 import numpy as np
 from PIL import Image
 
+from . import chat
 from .common import die, load_rgb, write_json
-from .model import endpoint
 from .view import ruler_view
 
 PROMPT = """This is one page of a Japanese manga, shown with pixel rulers along the top and left edges (the numbers are page pixels). Find EVERY piece of Japanese lettering on it.
@@ -89,46 +85,11 @@ def cmd_secondread(a) -> None:
     view = ruler_view(img, 0, 0, a.scale, 100, False)
     buf = io.BytesIO()
     view.convert("RGB").save(buf, "JPEG", quality=90)
-    base, key = endpoint()
-    body = {"model": a.model, "max_tokens": 6000,
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": PROMPT},
-                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}}]}]}
-    # The gateway serves this model from more than one backend, and one of them refuses
-    # "max_tokens" ("use max_completion_tokens instead") while the other takes it: the same
-    # request failed in a second or passed, by turns. Send it one way, then the other, and
-    # say what the server said if both fail.
-    reply, why = None, ""
-    for attempt in range(4):
-        b = dict(body)
-        if attempt % 2:
-            b["max_completion_tokens"] = b.pop("max_tokens")
-        req = urllib.request.Request(base + "/chat/completions", data=json.dumps(b).encode(),
-                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=a.timeout) as r:
-                reply = json.loads(r.read())
-            try:                                        # one line per paid call, so a run's cost can be added up
-                lp = os.environ.get("MT_USAGE_LOG") or os.path.join("work", "image-calls.jsonl")
-                os.makedirs(os.path.dirname(lp) or ".", exist_ok=True)
-                with open(lp, "a") as fh:
-                    fh.write(json.dumps({"t": int(time.time()), "kind": "secondread", "model": a.model, "usage": reply.get("usage")}) + "\n")
-            except Exception:  # noqa: BLE001
-                pass
-            break
-        except urllib.error.HTTPError as e:
-            why = f"HTTP {e.code}: " + e.read().decode("utf-8", "replace")[:300].replace("\n", " ")
-            if e.code not in (400, 429, 500, 502, 503):
-                break
-            if e.code != 400 and attempt < 3:           # rate limit or a busy server: wait, do not hammer it
-                time.sleep(5 * (attempt + 1))
-        except Exception as e:  # noqa: BLE001
-            why = str(e)
-    if reply is None:
-        die(f"second reader call failed ({a.model}): {why}")
-    text = reply["choices"][0]["message"]["content"]
-    if isinstance(text, list):
-        text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+    try:
+        reply, _ = chat.ask(a.model, PROMPT, buf.getvalue(), a.timeout, "secondread")
+    except chat.ChatError as e:
+        die(f"second reader call failed ({a.model}): {e}")
+    text = chat.text_of(reply)
     m = re.search(r"\[.*\]", text, re.S)
     raw = None
     if m:
@@ -179,6 +140,71 @@ def cmd_secondread(a) -> None:
               f"Crop it at 3x; if it is lettering, add it.")
     if not missing:
         print("  nothing the second reader found is missing from the inventory (it can still be wrong: this is one more look, not proof)")
+
+
+# ---------------------------------------------------------------------------------------------
+# What a person is asked about afterwards. The agent is told to settle every box the second reader reports, and
+# nothing checked that it did: the two files stayed in the page folder and reached no one.
+
+FINAL_READS = ("secondread-final.json", "final.read.json")       # the names the briefs give the read of a finished page
+_CJK = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff01-\uff9f]")
+
+
+def _saved_pieces(path: str) -> tuple:
+    """(model, pieces with a usable box) from a file `secondread` wrote; nothing from a file that is not one."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return "", []
+    if not isinstance(data, dict) or not isinstance(data.get("pieces"), list):
+        return "", []
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)    # noqa: E731
+    ok = [p for p in data["pieces"] if isinstance(p, dict) and isinstance(p.get("box"), list) and len(p["box"]) == 4
+          and all(num(v) for v in p["box"]) and p["box"][2] > p["box"][0] and p["box"][3] > p["box"][1]]
+    return " ".join(str(data.get("model") or "").split())[:40], ok
+
+
+def review_flags(page_dir: str, regions: dict, min_overlap: float = 0.15) -> list:
+    """What `review.py index` files as proposed notes from the second reader's two files in a page folder.
+
+    work/secondread.json is its list for the SOURCE page: a piece that neither the inventory nor any region covers
+    (the test `secondread --inventory` prints as LOOK AT, repeated on the inventory as it is now) may be lettering
+    that was never translated. work/secondread-final.json is its list for the FINISHED page: every piece that is
+    not plainly English is lettering it still sees in Japanese. Each is a question with the reader's rough box,
+    never a change: the reader takes art for lettering, and a sign may have been kept on purpose."""
+    flat = lambda v, n: " ".join(str(v or "").split())[:n]                     # noqa: E731
+    flags, left = [], []
+
+    def flag(p, model, say):
+        seen = ", ".join(x for x in (flat(p.get("ja"), 40), flat(p.get("note"), 80)) if x and x != "?")
+        box = [int(round(v)) for v in p["box"]]
+        flags.append({"kind": "japanese-left", "by": "secondread", "box": box, "each_box": True,
+                      "say": f"a second reader{' (' + model + ')' if model else ''} {say}" + (f": {seen}" if seen else "")})
+
+    for name in FINAL_READS:
+        model, pieces = _saved_pieces(os.path.join(page_dir, "work", name))
+        for p in pieces:
+            ja = str(p.get("ja") or "")
+            if re.search("[A-Za-z]", ja) and not _CJK.search(ja):             # it read English: that is the new lettering
+                continue
+            left.append(p["box"])
+            flag(p, model, "still sees lettering that is not English here on the finished page (a sign kept on purpose may stay)")
+    model, pieces = _saved_pieces(os.path.join(page_dir, "work", "secondread.json"))
+    if pieces:
+        known = [r["box"] for r in regions.values() if r.get("box")]
+        known += [b for r in regions.values() for b in r.get("parts") or []]
+        try:
+            with open(os.path.join(page_dir, "inventory.json")) as f:
+                _boxes(json.load(f), known, page_dir)
+        except (OSError, ValueError):
+            pass
+        for p in pieces:
+            if any(_overlap(p["box"], k) >= min_overlap for k in known + left):   # listed, or already asked about above
+                continue
+            flag(p, model, f"saw {flat(p.get('kind'), 12) or 'lettering'} here on the source page that the inventory does not list "
+                           "(lettering never translated, or art it took for lettering)")
+    return flags
 
 
 # ---------------------------------------------------------------------------------------------
@@ -291,41 +317,8 @@ def _effects(o, out: list) -> None:
 def _ask(model: str, prompt: str, view: Image.Image, timeout: int, kind: str) -> str:
     buf = io.BytesIO()
     view.convert("RGB").save(buf, "JPEG", quality=90)
-    base, key = endpoint()
-    body = {"model": model, "max_tokens": 3000,
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}}]}]}
-    why = ""
-    for attempt in range(4):                              # max_tokens / max_completion_tokens by turns: see cmd_secondread
-        b = dict(body)
-        if attempt % 2:
-            b["max_completion_tokens"] = b.pop("max_tokens")
-        req = urllib.request.Request(base + "/chat/completions", data=json.dumps(b).encode(),
-                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                reply = json.loads(r.read())
-            try:                                          # one line per paid call, so a run's cost can be added up
-                lp = os.environ.get("MT_USAGE_LOG") or os.path.join("work", "image-calls.jsonl")
-                os.makedirs(os.path.dirname(lp) or ".", exist_ok=True)
-                with open(lp, "a") as fh:
-                    fh.write(json.dumps({"t": int(time.time()), "kind": kind, "model": model, "usage": reply.get("usage")}) + "\n")
-            except Exception:  # noqa: BLE001
-                pass
-            text = reply["choices"][0]["message"]["content"]
-            if isinstance(text, list):
-                text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
-            return text or ""
-        except urllib.error.HTTPError as e:
-            why = f"HTTP {e.code}: " + e.read().decode("utf-8", "replace")[:300].replace("\n", " ")
-            if e.code not in (400, 429, 500, 502, 503):
-                break
-            if e.code != 400 and attempt < 3:           # rate limit or a busy server: wait, do not hammer it
-                time.sleep(5 * (attempt + 1))
-        except Exception as e:  # noqa: BLE001
-            why = str(e)
-    raise RuntimeError(why or "no reply")
+    reply, _ = chat.ask(model, prompt, buf.getvalue(), timeout, kind, max_tokens=3000)
+    return chat.text_of(reply)
 
 
 def cmd_readback(a) -> None:

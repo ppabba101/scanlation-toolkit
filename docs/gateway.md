@@ -14,7 +14,10 @@ MT_READ_MODEL=<a vision model, ideally from another family than your page agent>
 `LLM_BASE_URL` / `LLM_API_KEY` and `OPENAI_BASE_URL` / `OPENAI_API_KEY` are accepted as well. The endpoint must
 serve `POST /v1/images/edits` (multipart, with `image`, `mask`, `quality`) and `POST /v1/chat/completions` with
 image input. `python skills/manga-localize/tools/mt.py doctor` lists the endpoint's models and says whether the
-two it needs are there. Every call is logged to `image-calls.jsonl` with its receipt.
+two it needs are there. Every call is logged to `image-calls.jsonl` with its receipt. A reader call that was
+sent and got no answer (a timeout, a dropped connection) is logged as well, marked `"answered": false`, because
+it may have been charged; the tools make up to four attempts and wait a little longer before each new one. An
+attempt the endpoint refused, or that never reached it, is not logged.
 
 `mt secondread --translation` (see [review.md](review.md)) is one more reader call a page, switched on by the
 operator. It is only worth its cost when `MT_READ_MODEL` is from another model family than the agent that

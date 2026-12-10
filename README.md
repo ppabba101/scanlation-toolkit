@@ -41,11 +41,11 @@ quality depends on the agent you give it.
 
 | Path | What it is |
 |---|---|
-| `skills/manga-localize/` | The method (`SKILL.md`, `BUBBLES.md`, `FONTS.md`, `CHAPTER.md`, `SERIES.md`), the agent briefs (`prompts/`), 29 openly licensed font families, and the page tools: `tools/mt.py` (27 subcommands), plus `pack.py` for archives |
-| `skills/manga-localize/tools/review.py` | Human review: notes on regions, free re-typesetting, agent fixes, accept, undo, a proofreading sheet |
+| `skills/manga-localize/` | The method (`SKILL.md`, `BUBBLES.md`, `FONTS.md`, `CHAPTER.md`, `SERIES.md`), the agent briefs (`prompts/`), 29 openly licensed font families, and the page tools: `tools/mt.py` (31 subcommands), plus `pack.py` for archives |
+| `skills/manga-localize/tools/review.py` | Human review: notes on regions, free re-typesetting, agent fixes, accept, undo, a proofreading sheet, a random sample of pages to read in full |
 | `skills/scan-clean/` | Cleaning and upscaling raw scans before lettering |
-| `rig/` | The chapter runner (`run.py`), an optional scheduler for subscription allowances (`schedule.py`), agent wrappers |
-| `docs/` | Quickstart, review, the library of archives, compute, gateway, scheduling, results |
+| `rig/` | The chapter runner (`run.py`) with its token ledger, status page and watchdog, an optional scheduler for subscription allowances (`schedule.py`), agent wrappers |
+| `docs/` | [quickstart.md](docs/quickstart.md); [review.md](docs/review.md), the review loop; [views.md](docs/views.md), what an agent looks at and how large it is; [context.md](docs/context.md), story context for agents that work apart; [operations.md](docs/operations.md), leaving a run unattended; [library.md](docs/library.md), archives a reader app can use; [compute.md](docs/compute.md); [gateway.md](docs/gateway.md); [scheduling.md](docs/scheduling.md); [results.md](docs/results.md), what was measured |
 | `tests/` | The test suite (no model, no paid call), one opt-in paid smoke test, and the release gate |
 
 ## How a page is done
@@ -66,13 +66,39 @@ quality depends on the agent you give it.
 Two rules hold everywhere: **no box, plate or panel is ever drawn behind lettering to make it fit**, and **a
 model's output is evidence, not truth**: every paid call leaves a receipt and is checked afterwards.
 
+Around those steps. Each of these was tried on drawn test pages or with stand-in agents only, unless its own
+document says otherwise:
+
+- **Views sized for a model.** Every picture a tool writes for looking at is fitted to a stated budget and prints
+  its scale. `mt tiles` puts every region on numbered sheets, source beside result; `mt crop --rotate` shows
+  slanted lettering level; `mt probe` says what is at a point before a mask is grown from it.
+  [docs/views.md](docs/views.md)
+- **Checks that need no model.** `mt lint` names faults in the English and in the set lettering, `mt check
+  --interiors` lists ink left inside a balloon that is not the new lettering, and `mt capacity` says how much
+  English each balloon holds before the wording is settled.
+- **A second model on the translation.** `mt secondread --translation` shows a model from another family the
+  page with each line's Japanese and English; what it reports is a question for the reviewer, never a change.
+  [docs/review.md](docs/review.md)
+- **Story context for agents that work apart.** A carry-in for each chapter, a cast sheet in the glossary, and
+  for each line who speaks, to whom and about whom, with `unclear` going to the reviewer as a question.
+  [docs/context.md](docs/context.md)
+- **Runs left unattended.** What each group's agent used in tokens, and in money at prices you supply; a status
+  page; the time and budget printed to the agent after every tool command; a notice or a stop for an agent that
+  has written nothing. [docs/operations.md](docs/operations.md)
+- **A library a reader app can use.** Chapters packed into a series folder with metadata, a record of how the
+  pages were made, a check of each archive against the finished pages, and a random sample of pages for a person
+  to read in full. [docs/library.md](docs/library.md)
+- **Typesetting.** Pair kerning read from the font file, the right capital I for all-capitals lettering, type
+  never narrowed below 90% of its width, a joined balloon cut where its lobes meet, and a name that would be
+  undersized broken once at a syllable.
+
 ## Start
 
 ```bash
 git clone <this repository> && cd scanlation-toolkit
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[restore,dev]"            # numpy, opencv, pillow; torch for local art restoration; pytest
-pytest -q                                  # about a minute, nothing paid (one opt-in paid test is skipped)
+pytest -q                                  # a few minutes, nothing paid (one opt-in paid test is skipped)
 python skills/manga-localize/tools/mt.py doctor
 ```
 

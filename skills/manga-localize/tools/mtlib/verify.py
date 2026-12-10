@@ -226,6 +226,10 @@ def cmd_check(a) -> None:
         heat[dilate(lost, 1)] = (30, 90, 230)
         save_rgb(heat, a.heat)
         print(f"heatmap (red = old lettering left, blue = art whited out) -> {a.heat}")
+        from . import budget
+        note = budget.over_budget_note(a.heat, heat.shape[1], heat.shape[0], a)   # page size on purpose, as `diff`'s is
+        if note:
+            print(note)
     if getattr(a, "interiors", None):
         # inside each balloon: anything that is neither its paper nor the new lettering (interiors.py)
         from . import interiors

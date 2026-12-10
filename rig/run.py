@@ -93,7 +93,7 @@ group_pages = 4            # pages one agent does in one job
 workers = 2                # agents at a time
 max_minutes = 150          # a group still running after this is stopped and filed as failed
 min_free_gb = 6            # no new group is started with less free disk than this
-keep_for_review = true     # keep each page's cleaned plate and raw image replies so a reviewer's fix is free
+keep_for_review = true     # keep each page's source, cleaned plate and raw image replies so a reviewer's fix is free
 max_paid_calls = 0         # stop starting groups once this run's agents have made this many image-model and
                            # reader calls (they cost money); 0 = no cap. Agent tokens are not counted here.
 translation_check = 0      # 0 = off. N = on every Nth page of a chapter (1 = every page) a second model, which should be
@@ -202,6 +202,15 @@ def copy_whole(src, dst):
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+
+
+def count_lines(path):
+    """The lines of a log that hold something; 0 for a log that is not there."""
+    try:
+        with open(path) as f:
+            return sum(1 for line in f if line.strip())
+    except OSError:
+        return 0
 
 
 def sha256(path):
@@ -404,6 +413,7 @@ class Run:
         cmd = self.cfg["agent"]["command"].strip()
         if not cmd:
             sys.exit("[agent] command is empty in run.toml")
+        self.carry_paid(g)                                          # before staging removes an earlier attempt's log
         gd = self.stage(g)
         for old in ("run.end", "agent.log", "agent.pid"):          # a group run again still has its last attempt's files
             try:
@@ -510,11 +520,15 @@ class Run:
         return flags
 
     def keep(self, d):
-        """Trim a finished page folder. Previews always go. With keep_for_review the cleaned plate the typesetter ran on
-        and the raw image replies stay, so a later fix to one region needs no model call."""
+        """Trim a finished page folder. Previews always go. With keep_for_review the cleaned plate the typesetter ran on,
+        the raw image replies and the page's source stay, so a later fix to one region needs no model call: the
+        typesetter reads the source again for any line that is set like its source lettering."""
         keep_all = bool(self.cfg["run"]["keep_for_review"])
         underlay = (load(os.path.join(d, "final.png.letter.json"), {}) or {}).get("image") if keep_all else None
         underlay = os.path.realpath(underlay) if underlay else None
+        job = load(os.path.join(d, "job.json"), {}) if keep_all else {}
+        source = (job.get("source") if isinstance(job, dict) and isinstance(job.get("source"), str) else "") or "source.png"
+        kept = {underlay, os.path.realpath(os.path.join(d, source))} if keep_all else set()   # (join leaves an absolute path as it is)
         for sub in ("views", "prompts"):
             shutil.rmtree(os.path.join(d, sub), ignore_errors=True)
         for sub in ("model", "work"):
@@ -522,12 +536,12 @@ class Run:
                 f = os.path.join(d, sub, name)
                 if not os.path.isfile(f) or name.endswith(".json") or "letters" in name:
                     continue
-                if keep_all and (name.endswith(".raw.png") or os.path.realpath(f) == underlay):
+                if keep_all and (name.endswith(".raw.png") or os.path.realpath(f) in kept):
                     continue
                 os.remove(f)
         for name in ("source.png", "final.png", "final@2x.png"):    # the original is in the pages folder, the result in out/
             f = os.path.join(d, name)
-            if os.path.exists(f) and os.path.realpath(f) != underlay:
+            if os.path.exists(f) and os.path.realpath(f) not in kept:
                 os.remove(f)
 
     def finish(self, g):
@@ -569,11 +583,7 @@ class Run:
                 g["title"] = title
         except OSError:
             pass
-        try:
-            with open(os.path.join(gd, "image-calls.jsonl")) as f:
-                g["paid_calls"] = sum(1 for line in f if line.strip())
-        except OSError:
-            g["paid_calls"] = 0
+        g["paid_calls"] = count_lines(os.path.join(gd, "image-calls.jsonl"))
         g["usage"] = ledger.read_group(gd)                          # tokens, from whatever the agent's tool wrote; "unknown" if nothing
         g.pop("idle_minutes", None)
         g.update(status="failed" if missing else "done", missing=missing, new_glossary=new, flags=flagged)
@@ -748,16 +758,30 @@ class Run:
             lock.close()
 
     def paid_calls(self, q, t0):
-        """Image-model and reader calls this run's agents have made so far, from the tools' own log."""
-        n = sum(g.get("paid_calls", 0) for g in q if g.get("ended", 0) >= t0 and g["status"] in ("done", "failed"))
+        """Image-model and reader calls this run's agents have made so far, from the tools' own log. An attempt that
+        ended in this run and has since been put back in the queue made its calls all the same."""
+        n = sum(g.get("paid_calls", 0) for g in q if g.get("ended", 0) >= t0 and g["status"] != "running")
+        n += sum(self.earlier_paid(g, t0) for g in q)
         for g in q:
             if g["status"] == "running":
-                try:
-                    with open(os.path.join(self.gdir(g), "image-calls.jsonl")) as f:
-                        n += sum(1 for line in f if line.strip())
-                except OSError:
-                    pass
+                n += count_lines(os.path.join(self.gdir(g), "image-calls.jsonl"))
         return n
+
+    def carry_paid(self, g):
+        """Before a group is done again: the paid calls of the attempt it replaces stay on its queue entry, with when
+        that attempt ended, so they still count toward [run] max_paid_calls and still show in `status`."""
+        n, log = g.get("paid_calls"), os.path.join(self.gdir(g), "image-calls.jsonl")
+        ended = g.get("ended")
+        if n is None and os.path.exists(log):                       # an attempt that was never filed: its runner died with it
+            n, ended = count_lines(log), ended or int(os.path.getmtime(log))
+        if n:
+            g.setdefault("earlier_paid", []).append({"ended": int(ended or time.time()), "calls": int(n)})
+        g.pop("paid_calls", None)
+
+    @staticmethod
+    def earlier_paid(g, since=0):
+        """Paid calls made by attempts of this group that have been set aside or run again, ended at or after `since`."""
+        return sum(int(a.get("calls") or 0) for a in g.get("earlier_paid") or [] if isinstance(a, dict) and (a.get("ended") or 0) >= since)
 
     def take_requeues(self, q):
         """Groups asked back into the queue with `run.py requeue` while a runner holds the queue."""
@@ -775,6 +799,7 @@ class Run:
         """A group goes back to be done again. What its last attempt left is set aside, not deleted, so a page being
         redone never mixes with the working files of the page it replaces."""
         gd = self.gdir(g)
+        self.carry_paid(g)
         if os.path.isdir(gd):
             old = os.path.join(self.root, "groups", ".old")
             os.makedirs(old, exist_ok=True)
@@ -884,7 +909,7 @@ class Run:
         lines = [f"Run {time.strftime('%a %b %d %H:%M', time.localtime(t0))} to {time.strftime('%a %b %d %H:%M')} "
                  f"({(time.time() - t0) / 3600:.1f} h); stopped because: {why}",
                  f"pages lettered: {pages} in {len(mine)} groups; failed groups: {sum(g['status'] == 'failed' for g in mine)}; "
-                 f"paid image and reader calls: {sum(g.get('paid_calls', 0) for g in mine)}",
+                 f"paid image and reader calls: {self.paid_calls(q, t0)}",
                  f"left in the queue: {sum(len(g['pages']) for g in q if g['status'] == 'todo')} pages in {sum(g['status'] == 'todo' for g in q)} groups"]
         lines += self.token_lines(mine)
         with open(os.path.join(self.root, "last-run.txt"), "w") as f:
@@ -918,10 +943,14 @@ class Run:
         done, fail, runn, todo = by("done"), by("failed"), by("running"), by("todo")
         got = sum(len(g["pages"]) - len(g.get("missing", [])) for g in done + fail)
         print(f"groups: {len(done)} done, {len(runn)} running, {len(fail)} failed, {len(todo)} to do   |   pages finished: {got} of {sum(len(g['pages']) for g in q)}")
+        earlier = sum(self.earlier_paid(g) for g in q)             # by attempts since put back in the queue: made all the same
         if done:
             mins = sorted((g["ended"] - g["started"]) / 60 for g in done)
-            calls = sum(g.get("paid_calls", 0) for g in done)
-            print(f"minutes a group: median {mins[len(mins) // 2]:.0f}, longest {mins[-1]:.0f}   |   paid calls: {calls} ({calls / max(1, got):.1f} a page)")
+            calls = sum(g.get("paid_calls", 0) for g in done) + earlier
+            print(f"minutes a group: median {mins[len(mins) // 2]:.0f}, longest {mins[-1]:.0f}   |   paid calls: {calls} ({calls / max(1, got):.1f} a page)"
+                  + (f", {earlier} of them by attempts that were set aside" if earlier else ""))
+        elif earlier:
+            print(f"paid calls: {earlier}, all by attempts that were set aside")
         t = ledger.total(self.tokens_of(g) for g in done + fail + runn)
         if t:
             print(f"agent tokens: input {t['input']:,}, cached input {t['cache_read']:,}, output {t['output']:,}   |   breakdown: run.py cost")

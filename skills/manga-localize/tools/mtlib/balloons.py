@@ -223,6 +223,10 @@ def cmd_balloons(a) -> None:
             if min(bx1, W) - max(bx0, 0) < 2 or min(by1, H) - max(by0, 0) < 2:
                 die(f"region {rid}: box {r['box']} is empty or lies outside the {W}x{H} page (it is x0,y0,x1,y1 with x1 > x0 and y1 > y0)")
     base = os.path.dirname(os.path.abspath(a.job))
+    try:                                                        # the masks go beside the job file, which names them relative to itself;
+        mdir = os.path.relpath(os.path.join(base, "masks"))     # what is printed is that folder as it is typed from here
+    except ValueError:                                          # (another drive)
+        mdir = os.path.join(base, "masks")
     os.makedirs(os.path.join(base, "masks"), exist_ok=True)
     os.makedirs(os.path.join(base, "work"), exist_ok=True)
     out = img.astype(np.float32)
@@ -430,7 +434,7 @@ def cmd_balloons(a) -> None:
         print(line)
     nflag = sum(1 for _, _, f in rows if f)
     print(f"{len(rows)} balloon(s), {nflag} flagged{f', {len(cuts)} joined balloon cut(s)' if cuts else ''}; cleaned page -> {a.out}; job -> {a.job}; "
-          f"masks/<id>.text.png and masks/<id>.int.png written")
+          f"{mdir}/<id>.text.png and {mdir}/<id>.int.png written")
     if a.letter:
         import argparse
         from . import letter as _letter
@@ -452,4 +456,4 @@ def cmd_balloons(a) -> None:
                    stroke_width=2, stroke_fill=(255, 255, 255))
         print(f"preview (red = lettering to be painted out, magenta = balloon interior) -> {a.preview}")
         save_view(view, a.preview, fit, more="To see one balloon up close: `mt crop <the cleaned page> --box x0,y0,x1,y1 "
-                                             "--mask masks/<id>.text.png --mask masks/<id>.int.png`.")
+                                             f"--mask {mdir}/<id>.text.png --mask {mdir}/<id>.int.png`.")

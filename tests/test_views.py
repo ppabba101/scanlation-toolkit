@@ -151,6 +151,30 @@ def test_boxes_and_their_ids_are_drawn_on_the_fitted_view(tmp_path):
     assert len(rows) and rows.max() - rows.min() + 1 >= 7, "the id is drawn at full size, not shrunk with the page"
 
 
+def test_an_inventorys_effects_and_their_parts_are_drawn_apart_from_its_regions(tmp_path):
+    big_page(tmp_path)
+    json.dump({"regions": [{"id": "b1", "kind": "balloon", "box": [470, 640, 730, 760]}],
+               "effects": [{"id": "s1", "box": [1000, 1800, 1900, 2500], "text": "CRASH",
+                            "parts": [{"box": [1000, 1800, 1400, 2100]}, {"id": "s1b", "box": [1500, 2200, 1900, 2500]}]},
+                           {"id": "s2", "box": [200, 2600, 500, 2900], "text": "TAP"}]}, open(tmp_path / "inventory.json", "w"))
+    r = mt(tmp_path, "grid", "page.png", "--boxes", "inventory.json", "--out", "g.png")
+    assert r.returncode == 0 and "3 box(es) drawn and 2 part(s) of effects" in r.stdout and "green = one part of an effect" in r.stdout, r.stdout + r.stderr
+    s = float(r.stdout.split("shown at ")[1].split("x")[0])
+    im = np.asarray(Image.open(tmp_path / "g.png").convert("RGB")).astype(int)
+    blue = (im[..., 2] > 200) & (im[..., 0] < 70) & (im[..., 1] < 120)
+    green = (im[..., 1] > 130) & (im[..., 0] < 60) & (im[..., 2] < 100)
+    red = (im[..., 0] > 200) & (im[..., 1] < 70) & (im[..., 2] < 70)
+    at = lambda v, off: int(round(off + v * s))                     # noqa: E731
+    # each effect's own outline, in blue, where the rulers say it is; the balloon's stays red
+    assert blue[at(1800, 18), at(1100, 40):at(1800, 40)].mean() > 0.9 and blue[at(2600, 18), at(250, 40):at(450, 40)].mean() > 0.9
+    assert red[at(640, 18), at(500, 40):at(700, 40)].mean() > 0.9
+    # the second part's left edge is a line of its own, inside the effect's box
+    assert green[at(2250, 18):at(2450, 18), at(1500, 40)].mean() > 0.9 and not blue[at(2250, 18):at(2450, 18), at(1500, 40)].any()
+    # a file with regions alone says nothing of parts
+    r = mt(tmp_path, "grid", "page.png", "--boxes", "regions.json", "--out", "g2.png")
+    assert "1 box(es) drawn (red" in r.stdout
+
+
 def test_crop_obeys_the_budget_only_when_the_asked_scale_does_not_fit(tmp_path):
     big_page(tmp_path)
     r = mt(tmp_path, "crop", "page.png", "--box", "400,500,820,880", "--out", "c.png")
@@ -216,6 +240,30 @@ def test_every_preview_fits_the_budget_and_nothing_that_is_not_a_view_is_resized
     r = mt(tmp_path, "diff", "page.png", "work/clean.png", "--heat", "views/heat.png", env=tiny)
     assert size(tmp_path / "views/heat.png") == page, "the heat map lines up with the page, so it is not reduced"
     assert "over the view budget" in r.stdout and "mt crop views/heat.png" in r.stdout, r.stdout
+
+
+def test_balloons_names_the_folder_its_masks_went_to(tmp_path):
+    """The masks are written beside the job file. With the job in another folder the summary still said masks/."""
+    big_page(tmp_path)
+    r = mt(tmp_path, "balloons", "page.png", "--regions", "regions.json", "--out", "work/clean.png", "--job", "work/x.json",
+           "--preview", "views/balloons.png", env={budget.ENV: "500"})
+    assert r.returncode == 0 and (tmp_path / "work" / "masks" / "b1.int.png").exists() and not (tmp_path / "masks").exists(), r.stdout + r.stderr
+    assert "work/masks/<id>.text.png and work/masks/<id>.int.png written" in r.stdout
+    assert "--mask work/masks/<id>.text.png --mask work/masks/<id>.int.png" in r.stdout, "the hint for a closer look names files that exist"
+    assert json.load(open(tmp_path / "work" / "x.json"))["regions"][0]["shape"] == {"mask": "masks/b1.int.png"}, "the job names them relative to itself"
+    r = mt(tmp_path, "balloons", "page.png", "--regions", "regions.json", "--out", "work/clean.png", "--job", "job.json")
+    assert r.returncode == 0 and " masks/<id>.text.png and masks/<id>.int.png written" in r.stdout and (tmp_path / "masks" / "b1.int.png").exists()
+
+
+def test_sfxdescribe_takes_out_for_its_picture_as_well_as_view(tmp_path):
+    """Its one file is a picture, and every other command that writes one names it --out: agents typed --out."""
+    big_page(tmp_path)
+    assert mt(tmp_path, "ink", "page.png", "--box", "440,600,780,800", "--out", "masks/ink.png").returncode == 0
+    r = mt(tmp_path, "sfxdescribe", "page.png", "--glyph", "masks/ink.png", "--out", "views/look.png")
+    assert r.returncode == 0 and "LOOK at views/look.png" in r.stdout and (tmp_path / "views" / "look.png").exists(), r.stdout + r.stderr
+    assert not (tmp_path / "views" / "sfx-ink-zoom.png").exists(), "the picture went where it was asked to, not to the default name as well"
+    r = mt(tmp_path, "sfxdescribe", "page.png", "--glyph", "masks/ink.png", "--view", "views/look2.png")
+    assert r.returncode == 0 and (tmp_path / "views" / "look2.png").exists()
 
 
 def test_the_balloon_preview_of_a_full_size_page_fits_the_default_budget_with_its_ids_full_size(tmp_path):
@@ -388,6 +436,21 @@ def test_tiles_failed_takes_the_file_check_really_writes(tmp_path):
     r = mt(tmp_path, "tiles", "source.png", "final.png", "--regions", "inventory.json", "--failed", "check.json", "--out", "f.png", "--json", "f.json")
     assert r.returncode == 0, r.stdout + r.stderr
     assert [t["id"] for t in json.load(open(tmp_path / "f.json"))["tiles"]] == ["kept"], r.stdout
+
+
+def test_the_heat_map_of_check_stays_page_size_and_says_so_when_it_is_over_the_budget(tmp_path):
+    """Like `diff`'s: it lines up with the page so `crop` takes it with the page's boxes, and a picture a model would
+    receive reduced must say so. `check` wrote it with no word about its size."""
+    src = big_page(tmp_path)
+    glyph = np.zeros(src.shape[:2], np.uint8)
+    glyph[640:760, 470:730] = (src[640:760, 470:730, 0] < 128) * 255
+    Image.fromarray(glyph).save(tmp_path / "glyph.png")
+    args = ("check", "--source", "page.png", "--final", "page.png", "--glyph", "glyph.png", "--heat", "views/heat.png")
+    r = mt(tmp_path, *args)
+    assert size(tmp_path / "views" / "heat.png") == (2000, 3000), r.stdout + r.stderr
+    assert "views/heat.png is page size (2000x3000 px), over the view budget" in r.stdout and "mt crop views/heat.png --box" in r.stdout, r.stdout
+    r = mt(tmp_path, *args, "--view-max", "none")
+    assert "over the view budget" not in r.stdout and "heatmap" in r.stdout, "a page that fits the budget gets no such line"
 
 
 # ------------------------------------------------------------------------------------------------ crop --rotate

@@ -37,7 +37,8 @@ def main() -> None:
     s = sub.add_parser("grid", help="whole page with a labelled coordinate grid")
     s.add_argument("image"); s.add_argument("--step", type=int, default=100)
     s.add_argument("--scale", type=float, default=1.0); s.add_argument("--out", required=True)
-    s.add_argument("--boxes", help="inventory.json / regions.json / job.json: draw every box on the page with its id")
+    s.add_argument("--boxes", help="inventory.json / regions.json / job.json: draw every box on the page with its id "
+                                   "(an inventory's sound effects and their parts too, in their own colours)")
     s.set_defaults(fn=view.cmd_grid)
 
     s = sub.add_parser("crop", help="zoomed crop with page-coordinate rulers; optional mask tint; --rotate to read slanted or sideways lettering level",
@@ -310,7 +311,8 @@ def main() -> None:
     s.add_argument("source"); s.add_argument("--glyph", required=True, help="stroke mask of the source effect")
     s.add_argument("--box", help="the crop that will be sent to the model, so sizes are given in the picture it receives")
     s.add_argument("--target-px", type=int, default=1_000_000)
-    s.add_argument("--view", help="where to save the zoomed look at the effect (default views/sfx-<mask>-zoom.png)")
+    s.add_argument("--view", "--out", dest="view", help="where to save the zoomed look at the effect, the one file this command writes "
+                                                         "(default views/sfx-<mask>-zoom.png)")
     s.set_defaults(fn=verify.cmd_sfxdescribe)
 
     s = sub.add_parser("style", help="how the source lettering under a mask was set: size, weight, serif or not")
@@ -337,11 +339,12 @@ def main() -> None:
                                                         "(left-over furigana, a stroke outside the glyph mask): a folder of <id>.int.png (masks/), or mask files; repeatable. "
                                                         "Scan grain and small drawings inside a balloon are listed too: it prints sizes and boxes to look at, not a verdict")
     s.add_argument("--min-interior", type=int, default=6, help="--interiors: a mark smaller than this many pixels is not listed")
-    s.add_argument("--heat"); s.add_argument("--json")
+    s.add_argument("--heat", help="a picture of the page with what was found marked on it; page size, so `mt crop` takes it with the page's own boxes")
+    s.add_argument("--json")
     s.set_defaults(fn=verify.cmd_check)
 
     # Every command that writes a picture for looking at fits it to one budget (mtlib/budget.py) and says what it wrote.
-    for name in ("grid", "crop", "sheet", "ink", "flood", "hollowmask", "shape", "balloons", "edit", "quad", "sfxdescribe", "diff", "tiles", "probe"):
+    for name in ("grid", "crop", "sheet", "ink", "flood", "hollowmask", "shape", "balloons", "edit", "quad", "sfxdescribe", "diff", "check", "tiles", "probe"):
         sub.choices[name].add_argument(
             "--view-max", metavar="BUDGET",
             help=f"largest view this command may write: {budget.FORMS}. Default: {budget.ENV} in the environment, else "

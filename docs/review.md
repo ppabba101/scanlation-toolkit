@@ -63,6 +63,14 @@
   it is printed and written to `work/check.json` and does not join this queue. The limits behind these
   findings are starting values, and all of this has been tried on drawn test pages only, not on a real
   chapter.
+- **What the second reader saw joins it too.** An agent runs `mt secondread` twice on a page and is told to
+  settle every box it reports, and `review.py index` reads both files to see what it left. From
+  `work/secondread.json` (the source page) it files a proposed note for each piece that neither the inventory
+  nor any region covers: lettering that may never have been translated. From `work/secondread-final.json` (the
+  finished page; `work/final.read.json` is read too) it files one for each piece the reader did not read as
+  English: lettering still in Japanese. Each carries the reader's box, which is rough, and is only a question:
+  the reader takes art for lettering, and a sign may have been kept on purpose. Confirming one sends it to an
+  agent; a dismissed one does not come back. Tried on drawn test pages only.
 - **No note is ever stuck.** A fix you reject goes to an agent with your words. A note that failed, came back
   with an agent's question, or sits in a staged job you will not run can be reopened (with your answer) or
   dropped. A page cannot be approved while a note on it is unsettled.
