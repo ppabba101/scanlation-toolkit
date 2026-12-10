@@ -339,11 +339,12 @@ def main() -> None:
                                                         "(left-over furigana, a stroke outside the glyph mask): a folder of <id>.int.png (masks/), or mask files; repeatable. "
                                                         "Scan grain and small drawings inside a balloon are listed too: it prints sizes and boxes to look at, not a verdict")
     s.add_argument("--min-interior", type=int, default=6, help="--interiors: a mark smaller than this many pixels is not listed")
-    s.add_argument("--heat"); s.add_argument("--json")
+    s.add_argument("--heat", help="a picture of the page with what was found marked on it; page size, so `mt crop` takes it with the page's own boxes")
+    s.add_argument("--json")
     s.set_defaults(fn=verify.cmd_check)
 
     # Every command that writes a picture for looking at fits it to one budget (mtlib/budget.py) and says what it wrote.
-    for name in ("grid", "crop", "sheet", "ink", "flood", "hollowmask", "shape", "balloons", "edit", "quad", "sfxdescribe", "diff", "tiles", "probe"):
+    for name in ("grid", "crop", "sheet", "ink", "flood", "hollowmask", "shape", "balloons", "edit", "quad", "sfxdescribe", "diff", "check", "tiles", "probe"):
         sub.choices[name].add_argument(
             "--view-max", metavar="BUDGET",
             help=f"largest view this command may write: {budget.FORMS}. Default: {budget.ENV} in the environment, else "

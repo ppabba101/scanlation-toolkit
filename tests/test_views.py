@@ -438,6 +438,21 @@ def test_tiles_failed_takes_the_file_check_really_writes(tmp_path):
     assert [t["id"] for t in json.load(open(tmp_path / "f.json"))["tiles"]] == ["kept"], r.stdout
 
 
+def test_the_heat_map_of_check_stays_page_size_and_says_so_when_it_is_over_the_budget(tmp_path):
+    """Like `diff`'s: it lines up with the page so `crop` takes it with the page's boxes, and a picture a model would
+    receive reduced must say so. `check` wrote it with no word about its size."""
+    src = big_page(tmp_path)
+    glyph = np.zeros(src.shape[:2], np.uint8)
+    glyph[640:760, 470:730] = (src[640:760, 470:730, 0] < 128) * 255
+    Image.fromarray(glyph).save(tmp_path / "glyph.png")
+    args = ("check", "--source", "page.png", "--final", "page.png", "--glyph", "glyph.png", "--heat", "views/heat.png")
+    r = mt(tmp_path, *args)
+    assert size(tmp_path / "views" / "heat.png") == (2000, 3000), r.stdout + r.stderr
+    assert "views/heat.png is page size (2000x3000 px), over the view budget" in r.stdout and "mt crop views/heat.png --box" in r.stdout, r.stdout
+    r = mt(tmp_path, *args, "--view-max", "none")
+    assert "over the view budget" not in r.stdout and "heatmap" in r.stdout, "a page that fits the budget gets no such line"
+
+
 # ------------------------------------------------------------------------------------------------ crop --rotate
 
 def slanted_page(d, angle):

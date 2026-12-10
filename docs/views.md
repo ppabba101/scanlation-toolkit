@@ -71,8 +71,9 @@ Never resized: masks, cleaned pages, plates, lettering layers and finished pages
 does not touch anything another command reads as a page.
 
 Kept at page size on purpose: the heat maps of `diff` and `check`, and the `--debug` picture of `letter`. They line
-up with the page pixel for pixel, so they can be given to `crop` with the same box as the page. `diff` prints a
-line when its heat map is over the budget; look at such a picture through `mt crop HEAT --box ...`, not whole.
+up with the page pixel for pixel, so they can be given to `crop` with the same box as the page. `diff` and
+`check` print a line when their heat map is over the budget; look at such a picture through
+`mt crop HEAT --box ...`, not whole.
 
 Not affected: the pictures `secondread` and `readback` send to the reading model. Those go to a model endpoint
 with their own `--scale`, not to the agent's eyes.
