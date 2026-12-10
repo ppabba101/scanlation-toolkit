@@ -376,6 +376,28 @@ def test_a_style_note_offers_the_sheets_styles_and_drops_the_regions_own_overrid
     assert rv.note(n["id"])["evidence"]["size"] >= 30
 
 
+def test_a_re_letter_uses_a_style_sheet_that_sits_at_the_review_root(tmp_path):
+    """The review page offered the styles of a sheet at the review root, but the typesetter looked only beside the
+    job and one folder up, so a reviewer's re-letter in such a style stopped with "cannot find"."""
+    import hashlib
+    d = str(tmp_path / "ch1" / "p001")
+    make_page(d)
+    os.makedirs(str(tmp_path / "run"))
+    sheet = tmp_path / "run" / "styles.json"
+    sheet.write_text(json.dumps({"styles": {"shout": {"font": "ComicNeue-Bold.ttf", "max_size": 40, "min_size": 30}}}))
+    rv = review.Review(str(tmp_path / "run"))
+    rv.index([d])
+    assert rv.page_state("ch1/p001")["styles"] == ["shout"]
+    n = rv.new_note("ch1/p001", "style", "b1", style="shout")
+    assert rv.apply(n["id"]) == "applied", rv.note(n["id"])["history"]
+    assert rv.note(n["id"])["evidence"]["size"] >= 30
+    rv.accept(n["id"])
+    used = {"file": "styles.json", "where": "given with --styles", "sha256": hashlib.sha256(sheet.read_bytes()).hexdigest()}
+    assert used in json.load(open(os.path.join(d, "final.png.letter.json")))["style_sheets"], "the page records the sheet it was set with"
+    w = rv.new_note("ch1/p001", "wording", "b1", replace="HEY!")     # the region now names a style only the root sheet has
+    assert rv.apply(w["id"]) == "applied", rv.note(w["id"])["history"]
+
+
 def test_prune_never_deletes_the_original_page(rv):
     rv.approve("ch1/p001")
     rv.prune()

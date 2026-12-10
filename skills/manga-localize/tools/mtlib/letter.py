@@ -824,20 +824,28 @@ DEFAULTS = {"font": "dialogue", "max_size": 15, "min_size": 8, "fill": "#111", "
             "margin": 4, "caps": True}
 
 
-def load_sheet(job: dict, base_dir: str) -> tuple[dict, dict, dict]:
+def load_sheet(job: dict, base_dir: str, given: list | None = None) -> tuple[dict, dict, dict]:
     """The defaults a job's regions start from, the styles they may name, and where those styles came from:
     {"read": [{"path", "sha256"}], "looked": [...], "unreadable": {path: why}}, paths relative to the job's
     folder. The chapter's own choice of faces and its acronyms, when its style sheet gives them, are written
-    into `job`."""
+    into `job`. `given` are sheets named with --styles: read first, so they win, and each must be readable."""
     import hashlib
     defaults = dict(DEFAULTS)
     defaults.update(job.get("defaults", {}))
     # A style sheet makes choices consistent across a chapter: a region says WHAT it is
     # ("style": "whisper") and the sheet says how that is set. Looked for in the job itself,
-    # then styles.json beside the job, then one folder up (the chapter folder).
+    # then any sheet given with --styles (a reviewer's re-letter passes the run's own sheet, which can sit
+    # above the chapter), then styles.json beside the job, then one folder up (the chapter folder).
     styles = dict(job.get("styles", {}))
     found: dict = {"in_job": sorted(styles), "read": [], "looked": [], "unreadable": {}}
-    for cand in (os.path.join(base_dir, "styles.json"), os.path.join(os.path.dirname(base_dir), "styles.json")):
+    given = [os.path.abspath(g) for g in given or []]
+    for g in given:
+        if not os.path.isfile(g):
+            die(f"no style sheet at {g} (given with --styles). Fix: give the path of the chapter's styles.json, or leave "
+                f"--styles out to use the sheet beside the job or one folder above it.")
+    usual = [c for c in (os.path.join(base_dir, "styles.json"), os.path.join(os.path.dirname(base_dir), "styles.json"))
+             if not any(os.path.exists(c) and os.path.samefile(c, g) for g in given)]
+    for cand in list(dict.fromkeys(given)) + usual:
         rel = os.path.relpath(cand, base_dir)
         found["looked"].append(rel)
         if os.path.isfile(cand):
@@ -852,9 +860,14 @@ def load_sheet(job: dict, base_dir: str) -> tuple[dict, dict, dict]:
                     if isinstance(v, dict):
                         styles.setdefault(k, v)
                 found["read"].append({"path": rel, "file": os.path.basename(cand),
-                                      "where": "beside the job" if os.path.dirname(cand) == base_dir else "one folder up",
+                                      "where": ("beside the job" if os.path.dirname(cand) == base_dir else
+                                                "one folder up" if os.path.dirname(cand) == os.path.dirname(base_dir) else
+                                                "given with --styles"),
                                       "sha256": hashlib.sha256(data).hexdigest()})
             except Exception as e:  # noqa: BLE001
+                if cand in given:
+                    die(f"the style sheet given with --styles could not be read: {cand}: {type(e).__name__}: {e}. "
+                        f"Fix: repair its JSON, or give another sheet.")
                 found["unreadable"][rel] = f"{type(e).__name__}: {e}"
                 print(f"note: could not read {cand}: {e}")
     return defaults, styles, found
@@ -883,7 +896,7 @@ def require_styles(regions: list, styles: dict, found: dict, base_dir: str) -> N
         f"  looked in: " + "; ".join(where) + "\n"
         f"  styles found: {', '.join(sorted(styles)) or 'none'}\n"
         f"  Fix: put the chapter's styles.json beside the job or one folder above it (a page copied elsewhere needs its "
-        f"sheet copied too), or add the style to the sheet. A region is never set in a default face in place of a style it names.")
+        f"sheet copied too), name it with --styles PATH, or add the style to the sheet. A region is never set in a default face in place of a style it names.")
 
 
 def resolve_region(raw: dict, job: dict, defaults: dict, styles: dict, base_dir: str, page_hw: tuple, src: dict):
@@ -997,7 +1010,7 @@ def cmd_letter(a) -> None:
         page_out = page.copy()
     canvas = Image.fromarray(page_out).convert("RGBA")
     letters = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    defaults, styles, sheets = load_sheet(job, base_dir)
+    defaults, styles, sheets = load_sheet(job, base_dir, getattr(a, "styles", None))
     only = set(a.only.split(",")) if a.only else None
     require_styles([x for x in job["regions"] if not (only and x["id"] not in only) and not x.get("skip")
                     and str(x.get("text") or "").strip()], styles, sheets, base_dir)

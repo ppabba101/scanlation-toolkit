@@ -547,6 +547,40 @@ def test_a_style_the_typesetter_cannot_find_is_an_error_not_a_default_face(tmp_p
     assert r.returncode == 0 and json.load(open(copy / "out.png.letter.json"))["style_sheets"] == [{"file": "styles.json", "where": "beside the job", "sha256": digest}]
 
 
+def test_a_style_sheet_named_with_styles_is_read_first_and_recorded(tmp_path):
+    """A sheet that is neither beside the job nor one folder up (a review root's) can be named with --styles; its
+    styles win over the usual places, and the report still says which sheet was read."""
+    import hashlib
+    page, digest = styled_page(tmp_path)
+    far = tmp_path / "styles.json"                       # two folders up: not where letter looks on its own
+    far.write_text(json.dumps({"styles": {"raised-voice": {"font": "ComicNeue-Regular.ttf", "max_size": 30},
+                                          "whisper": {"font": "ComicNeue-Italic.ttf", "max_size": 12}}}))
+    doc = json.load(open(page / "job.json"))
+    doc["regions"][1]["style"] = "whisper"
+    json.dump(doc, open(page / "job.json", "w"))
+    r = mt(page, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    assert r.returncode != 0 and "'whisper'" in r.stderr and "--styles" in r.stderr, r.stderr
+    r = mt(page, "capacity", "page.png", "--job", "job.json")
+    assert r.returncode != 0 and "'whisper'" in r.stderr
+    r = mt(page, "letter", "page.png", "--job", "job.json", "--out", "out.png", "--styles", far)
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = json.load(open(page / "out.png.letter.json"))
+    assert [x["font"] for x in got["regions"]] == ["ComicNeue-Regular.ttf", "ComicNeue-Italic.ttf"], "the named sheet wins"
+    assert got["style_sheets"] == [{"file": "styles.json", "where": "given with --styles", "sha256": hashlib.sha256(far.read_bytes()).hexdigest()},
+                                   {"file": "styles.json", "where": "one folder up", "sha256": digest}]
+    r = mt(page, "capacity", "page.png", "--job", "job.json", "--styles", far)
+    assert r.returncode == 0 and (page / "capacity.json").exists(), r.stdout + r.stderr
+    # the usual sheet named with --styles is read once, and keeps its place in the record
+    r = mt(page, "letter", "page.png", "--job", "job.json", "--out", "out.png", "--styles", tmp_path / "ch1" / "styles.json", "--only", "a")
+    assert r.returncode == 0 and json.load(open(page / "out.png.letter.json"))["style_sheets"] == [
+        {"file": "styles.json", "where": "one folder up", "sha256": digest}], r.stderr
+    r = mt(page, "letter", "page.png", "--job", "job.json", "--out", "out.png", "--styles", tmp_path / "nowhere.json")
+    assert r.returncode != 0 and "no style sheet at" in r.stderr and "--styles" in r.stderr
+    (tmp_path / "bad.json").write_text("{not json")
+    r = mt(page, "letter", "page.png", "--job", "job.json", "--out", "out.png", "--styles", tmp_path / "bad.json")
+    assert r.returncode != 0 and "could not be read" in r.stderr
+
+
 def test_a_style_sheet_that_cannot_be_read_is_named_and_one_in_the_job_needs_no_file(tmp_path):
     page, _ = styled_page(tmp_path)
     (tmp_path / "ch1" / "styles.json").write_text("{not json")

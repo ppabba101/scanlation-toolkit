@@ -241,6 +241,9 @@ def main() -> None:
     s.add_argument("--scale", type=float, default=1.0, help="output scale; lettering is drawn natively at it")
     s.add_argument("--only", help="comma-separated region ids"); s.add_argument("--dry-run", action="store_true")
     s.add_argument("--layer-out"); s.add_argument("--report"); s.add_argument("--debug")
+    s.add_argument("--styles", action="append", metavar="PATH",
+                   help="a style sheet to read before the usual places (styles.json beside the job, then one folder up); its "
+                        "styles win. Repeat for more. e.g. --styles ../../styles.json")
     s.set_defaults(fn=letter.cmd_letter)
 
     s = sub.add_parser("capacity", formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -265,6 +268,8 @@ def main() -> None:
     s.add_argument("--words", help="also say what size a line of this many words would set at, e.g. 12,20 (default: one and a half times and twice what the region holds)")
     s.add_argument("--font", help="with --mask: the role or font file to measure in (default: the dialogue role)")
     s.add_argument("--style", help="with --mask: a style from styles.json to measure in")
+    s.add_argument("--styles", action="append", metavar="PATH",
+                   help="a style sheet to read before styles.json beside the job and one folder up, as `letter --styles` does")
     s.add_argument("--min-size", type=float, help="smallest size a longer line may come down to (default: the job's, else 8)")
     s.add_argument("--margin", type=float, help="clear space kept inside the shape's edge, px (default: the job's, else 4)")
     s.add_argument("--out", help="JSON to write (default: capacity.json beside the job, or in this folder with --mask)")

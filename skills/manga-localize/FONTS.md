@@ -76,9 +76,11 @@ style while a sheet exists and for a font given by file name. A style a region n
 is in no sheet it can find is an **error**: `letter` stops before setting anything and
 prints where it looked. It never sets such a region in a default face, because the same
 job would then give a different page in a folder that has the sheet and in one that has
-not. So a page folder copied or moved takes its `styles.json` with it. The letter report
-(`final.png.letter.json`, `"style_sheets"`) records the sheet that was read: its file
-name, whether it sat beside the job or one folder up, and its SHA-256.
+not. So a page folder copied or moved takes its `styles.json` with it, or names it with
+`--styles PATH` (read before the usual places, so its styles win; `capacity` takes it too;
+the review page passes the sheets it offers this way). The letter report
+(`final.png.letter.json`, `"style_sheets"`) records each sheet that was read: its file
+name, whether it sat beside the job, one folder up or was given with `--styles`, and its SHA-256.
 Rules for the sheet, the same as for the glossary:
 
 - Read it before lettering. Use it. Add a style when you meet lettering it does not cover.

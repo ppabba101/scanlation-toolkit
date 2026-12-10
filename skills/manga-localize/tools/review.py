@@ -327,16 +327,22 @@ class Review:
                 flag(pid, rid, regs_of[pid][rid], "who", say, kind="wording")
         return out
 
+    def sheets(self, p):
+        """The style sheets this page's styles come from, in the order they count: beside the job, one folder up,
+        the review root. Every re-letter passes them to `letter --styles`, so it sets with the styles offered here."""
+        d = self.at(p, "dir")
+        paths = (os.path.join(d, "styles.json"), os.path.join(os.path.dirname(d), "styles.json"), os.path.join(self.root, "styles.json"))
+        return [x for x in dict.fromkeys(os.path.abspath(x) for x in paths) if isinstance(load(x), dict)]
+
     def styles(self, p):
         """The style sheet the typesetter will use for this page, found where it looks: {name: settings}."""
         d = self.at(p, "dir")
         out = dict((load(os.path.join(d, "job.json")) or {}).get("styles") or {})
-        for path in (os.path.join(d, "styles.json"), os.path.join(os.path.dirname(d), "styles.json"), os.path.join(self.root, "styles.json")):
+        for path in self.sheets(p):
             sheet = load(path)
-            if isinstance(sheet, dict):
-                for k, v in (sheet.get("styles") or sheet).items():
-                    if isinstance(v, dict) and not k.startswith("_"):
-                        out.setdefault(k, v)
+            for k, v in (sheet.get("styles") or sheet).items():
+                if isinstance(v, dict) and not k.startswith("_"):
+                    out.setdefault(k, v)
         return out
 
     def regions(self, p):
@@ -567,7 +573,8 @@ class Review:
         save_page(pre, os.path.join(cd, "pre.png"))
         try:
             run = subprocess.run([sys.executable, os.path.join(HERE, "mt.py"), "letter", os.path.join(cd, "pre.png"), "--job", tmp_job,
-                                  "--only", r["id"], "--out", os.path.join(cd, "candidate.png"), "--report", os.path.join(cd, "report.json")],
+                                  "--only", r["id"], "--out", os.path.join(cd, "candidate.png"), "--report", os.path.join(cd, "report.json")]
+                                 + [x for path in self.sheets(p) for x in ("--styles", path)],
                                  capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
             self.status(nid, "failed", by="apply", say="the typesetter took over two minutes on this line: it is far too long for the region")
@@ -676,6 +683,9 @@ class Review:
             if isinstance(got, list):
                 new = {x.get("id"): x for x in got if isinstance(x, dict) and x.get("status") == "set"}
                 lt["regions"] = [new.get(x.get("id"), x) for x in lt.get("regions", [])]
+            for sh in (load(os.path.join(cd, "candidate.png.letter.json")) or {}).get("style_sheets") or []:
+                if sh not in lt.setdefault("style_sheets", []):     # the sheet this region was set with is the page's too
+                    lt["style_sheets"].append(sh)
             if e.get("by_agent"):
                 # The agent may have erased or redrawn under lettering; the kept plate no longer shows what is under
                 # this spot, so a later free fix here must not put the old plate back.

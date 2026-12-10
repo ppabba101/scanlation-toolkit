@@ -140,7 +140,7 @@ def cmd_capacity(a) -> None:
     if a.min_size or a.margin is not None:
         job["defaults"] = {**job.get("defaults", {}), **({"min_size": a.min_size} if a.min_size else {}),
                            **({"margin": a.margin} if a.margin is not None else {})}
-    defaults, styles, sheets = letter.load_sheet(job, base_dir)
+    defaults, styles, sheets = letter.load_sheet(job, base_dir, getattr(a, "styles", None))
     only = set(a.only.split(",")) if a.only else None
     try:
         asked = sorted({int(x) for x in a.words.split(",") if x.strip()}) if a.words else None
