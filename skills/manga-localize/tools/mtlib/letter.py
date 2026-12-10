@@ -411,7 +411,58 @@ _PREFIXES = ("UNDER", "OVER", "INTER", "SUPER", "COUNTER", "EVERY", "SOME", "ANY
 _COMPOUNDS = {"WEEKEND": 4, "WEEKDAY": 4, "BIRTHDAY": 5, "HOMEWORK": 4, "CLASSROOM": 5, "CLASSMATE": 5, "AFTERNOON": 5,
               "GIRLFRIEND": 4, "BOYFRIEND": 3, "BEDROOM": 3, "BATHROOM": 4, "DOWNSTAIRS": 4, "GOODBYE": 4, "GRANDMA": 5,
               "GRANDPA": 5, "GRANDFATHER": 5, "GRANDMOTHER": 5, "HEADACHE": 4, "STOMACH": 4, "YESTERDAY": 6, "BREAKFAST": 5,
-              "SOMETIMES": 4, "ANYWHERE": 3, "NOWHERE": 3, "HANDSOME": 4, "LUNCHTIME": 5, "SCHOOLYARD": 6, "CHILDHOOD": 5}
+              "SOMETIMES": 4, "ANYWHERE": 3, "NOWHERE": 3, "HANDSOME": 4, "LUNCHTIME": 5, "SCHOOLYARD": 6, "CHILDHOOD": 5,
+              "BATTLEFIELD": 6, "BATTLEGROUND": 6, "PLAYGROUND": 4, "BACKGROUND": 4}
+
+
+# Consonant groups an English syllable can begin with. A break is offered only where what follows it starts
+# with one of these (or with a vowel): "TL" cannot begin a syllable, so BAT-TLEFIELD is not a break.
+_ONSETS = frozenset(("B C D F G H J K L M N P Q R S T V W X Y Z BL BR CH CL CR DR DW FL FR GL GR KN PH PL PR SC SH SK "
+                     "SL SM SN SP ST SW TH TR TW WH WR SCH SCR SHR SPL SPR SQU STR THR CHR PHR").split())
+_INFLECTIONS = ("ING", "INGS", "ED", "ER", "ERS", "EST", "ES")
+
+
+def _legit_break(w: str, i: int) -> bool:
+    """Can the capitals word w be broken before its letter i so that both parts can be said? Not a dictionary:
+    it refuses the breaks that are certainly wrong, and lets through some a dictionary would place a letter
+    away (PRO-BABLY)."""
+    left, right = w[:i], w[i:]
+    V = "AEIOU"
+    k = 0
+    while k < len(right) and right[k] not in V and not (right[k] == "Y" and k > 0):
+        k += 1
+    if k == len(right):                                   # no vowel after the break: not a syllable
+        return False
+    onset = right[:k]
+    if onset and onset not in _ONSETS:
+        # a consonant and LE closing the word is its own syllable (TROU-BLE, CAS-TLES); anywhere else it is not
+        if not (len(right) in (3, 4) and right[0] in "BCDFGKPTZ" and right[1:3] == "LE" and right[3:] in ("", "S", "D")):
+            return False
+    j = len(left)
+    while j > 0 and left[j - 1] not in V + "Y":           # a Y inside or ending the first part is a vowel (EVERY-, PLAY-)
+        j -= 1
+    if j == 0:                                            # no vowel before the break
+        return False
+    coda = left[j:]
+    if left[-1] == "C" and right[0] == "K":               # KNUC-KLES: CK is one sound
+        return False
+    if left[-1] == right[0] and right[0] in "LSFZ" and right[1:] in _INFLECTIONS:
+        groups = sum(1 for n, ch in enumerate(left) if ch in V and (n == 0 or left[n - 1] not in V))
+        if groups == 1:                                   # PASS-ING, FALL-ING: the pair belongs to a one-syllable word
+            return False
+    if len(coda) >= 2:
+        a, b = coda[-2], coda[-1]
+        if b in "LR" and a not in "LR":                   # LITTL-EST, WRESTL-ING: a syllable does not end that way
+            return False
+        # after a doubled consonant the break goes between the pair (STEP-PING, IMPOS-SIBLE), except where the
+        # pair ends a word of its own and an ending follows (PASS-ING, FALL-ING)
+        if a == b and (a not in "LSFZ" or (right[0] in V and right not in _INFLECTIONS)):
+            return False
+    if left.endswith("E") and right[0] == "R" and len(left) >= 2 and left[-2] not in V:
+        return False                                      # DANGE-ROUS, DIFFE-RENT: that E is said with the R
+    if w.endswith("ED") and len(right) == 3 and right[0] not in "TD":
+        return False                                      # ANSWE-RED: -ED is not a syllable there
+    return True
 
 
 def hyphen_points(word: str) -> list[int]:
@@ -434,8 +485,10 @@ def hyphen_points(word: str) -> list[int]:
     for i in range(3, len(w) - 2):                                  # STEP-PING, before the bare suffix
         if w[i - 1] == w[i] and w[i] not in V:
             out.append(i)
+    if w.endswith("THING") and len(w) >= 8:                         # SOME-THING, ANY-THING: never SOMETH-ING
+        out.append(len(w) - 5)
     for suf in _SUFFIXES:                                           # SWORDS-MEN
-        if w.endswith(suf) and len(w) - len(suf) >= 3 and len(suf) >= 3:
+        if w.endswith(suf) and len(w) - len(suf) >= 3 and len(suf) >= 3 and not (suf == "ING" and w.endswith("THING")):
             out.append(len(w) - len(suf))
     for end in ("LE", "LES", "LED"):                                # TROU-BLE, HAN-DLE, SIM-PLES: consonant + LE is its own syllable
         i = len(w) - len(end) - 1
@@ -459,7 +512,9 @@ def hyphen_points(word: str) -> list[int]:
     out += [i for _, i in sorted(cands)]
     seen, res = set(), []
     for i in out:
-        if i not in seen and 3 <= i <= len(w) - 3:
+        # every break the rules above propose is put to one test: can both parts be said? A doubled consonant
+        # used to be split wherever it stood, which gave BAT-TLEFIELD on a real page.
+        if i not in seen and 3 <= i <= len(w) - 3 and _legit_break(w, i):
             seen.add(i)
             res.append(i)
     return res[:4]

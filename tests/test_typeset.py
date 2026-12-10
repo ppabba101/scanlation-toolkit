@@ -559,3 +559,43 @@ def test_a_style_sheet_that_cannot_be_read_is_named_and_one_in_the_job_needs_no_
     assert r.returncode == 0, r.stderr
     got = json.load(open(page / "out.png.letter.json"))
     assert got["style_sheets"] == [] and got["regions"][0]["font"] == "ComicNeue-BoldItalic.ttf"
+
+
+# ------------------------------------------------------------------------------------------------ hyphenation
+
+def test_a_word_is_broken_only_where_both_parts_can_be_said():
+    """A real page came back with BAT- / TLEFIELD: a doubled consonant was split wherever it stood. No English
+    syllable begins TL, so that is not a break; the word breaks at BATTLE-FIELD or not at all."""
+    from mtlib import letter
+    def breaks(w):
+        return [w[:i] + "-" + w[i:] for i in letter.hyphen_points(w)]
+    assert breaks("BATTLEFIELD") == ["BATTLE-FIELD"] and breaks("battlefields") == ["battle-fields"]
+    for w, never in (("SETTLEMENT", "SET-TLEMENT"), ("BOTTLENECK", "BOT-TLENECK"), ("MIDDLEMAN", "MID-DLEMAN"), ("PUZZLEMENT", "PUZ-ZLEMENT"),
+                     ("LITTLEST", "LIT-TLEST"), ("LITTLEST", "LITTL-EST"), ("WRESTLING", "WRESTL-ING"), ("SOMETHING", "SOMETH-ING"),
+                     ("EVERYTHING", "EVERYTH-ING"), ("STEPPING", "STEPP-ING"), ("IMPOSSIBLE", "IMPOSS-IBLE"), ("DANGEROUS", "DANGE-ROUS"),
+                     ("DIFFERENT", "DIFFE-RENT"), ("ANSWERED", "ANSWE-RED"), ("LAUGHING", "LAU-GHING"), ("PASSING", "PAS-SING"),
+                     ("KNUCKLES", "KNUC-KLES"), ("PLAYGROUND", "PLAYG-ROUND")):
+        assert never not in breaks(w), (w, breaks(w))
+    for w, first in (("SETTLEMENT", "SETTLE-MENT"), ("STEPPING", "STEP-PING"), ("SOMETHING", "SOME-THING"), ("TROUBLE", "TROU-BLE"),
+                     ("CASTLES", "CAS-TLES"), ("PASSING", "PASS-ING"), ("FALLING", "FALL-ING"), ("SWORDSMEN", "SWORDS-MEN"),
+                     ("IMPOSSIBLE", "IMPOS-SIBLE"), ("TOMORROW", "TOMOR-ROW"), ("UNDERSTOOD", "UNDER-STOOD"), ("PLAYGROUND", "PLAY-GROUND")):
+        assert breaks(w)[:1] == [first], (w, breaks(w))             # the breaks that were right are still offered first
+    onsets = letter._ONSETS
+    for w in ("BATTLEFIELD INCONTROVERTIBLE UNBELIEVABLE GENTLEMEN COUNTRYSIDE EXPLANATION SURRENDER COMMANDER DISAPPEARED "
+              "HAPPENED SUDDENLY WONDERFUL TERRIBLE MOUNTAIN STRANGER HAMBURGER RIDICULOUS ABSOLUTELY BEAUTIFUL REMEMBER").split():
+        for i in letter.hyphen_points(w):
+            head = w[i:]
+            k = next(n for n, ch in enumerate(head) if ch in "AEIOU" or (ch == "Y" and n))
+            assert not head[:k] or head[:k] in onsets, (w, w[:i] + "-" + w[i:])
+
+
+def test_the_page_is_never_set_with_a_break_no_one_would_say(tmp_path):
+    """The word in a balloon too narrow for it whole: set as BATTLE- / FIELD, and reported as hyphenated."""
+    Image.new("RGB", (300, 400), "white").save(tmp_path / "page.png")
+    job(tmp_path, [{"id": "a", "text": "The battlefield", "font": "ComicNeue-Bold.ttf", "max_size": 30, "min_size": 26,
+                    "shape": {"box": [20, 20, 170, 220]}}])
+    r = mt(tmp_path, "letter", "page.png", "--job", "job.json", "--out", "out.png")
+    assert r.returncode == 0, r.stdout + r.stderr
+    row = json.load(open(tmp_path / "out.png.letter.json"))["regions"][0]
+    assert row["status"] == "set" and row["hyphenated"], row
+    assert "BATTLE-" in row["lines"] and "FIELD" in row["lines"] and not any(x.startswith("TLE") for x in row["lines"]), row["lines"]
