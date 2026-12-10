@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .lint import EFFECT_ROLES, _is_effect, _split_name, _walk
+from .lint import EFFECT_ROLES, _is_effect, _split_name, _walk, broken_once
 
 SQUEEZE = 0.90            # the narrowest a line is condensed to; below it the wording is too long for the balloon
 TIGHT_LEADING = 0.25      # (line pitch - capital height) / capital height. A guess: the typesetter's own setting gives 0.3 to 0.7
@@ -70,6 +70,30 @@ def squeeze_of(rep: dict, raw: dict) -> float:
     if rep.get("mode") == "fit" and isinstance(raw.get("scale_x"), (int, float)) and raw["scale_x"] > 0:
         return float(raw["scale_x"])
     return 1.0
+
+
+def one_line_size(b: dict) -> dict | None:
+    """The size a block's words would set at on ONE line across its space, and whether the typesetter would call
+    that undersized: {"size", "glyph", "undersized"}. None when the report does not hold what it takes (the face
+    is not on this machine, or the region was not fitted into a shape)."""
+    from . import typeface
+    from .letter import SQUEEZE_FLOOR, small_for_source
+    rep, font = b.get("rep") or {}, b.get("font_obj")
+    wh = rep.get("shape_wh")
+    if font is None or not (isinstance(wh, (list, tuple)) and len(wh) == 2) or not b.get("size"):
+        return None
+    words = "".join(ln.strip()[:-1] if ln.strip().endswith("-") and i < len(b["lines"]) - 1 else ln.strip() + " "
+                    for i, ln in enumerate(b["lines"])).strip()
+    units = typeface.face(font.path).width(words, 1.0)
+    margin = float((b.get("raw") or {}).get("margin") or 5)
+    room = float(wh[0]) - 2 * margin
+    if units <= 0 or room <= 0:
+        return None
+    glyph = rep.get("src_glyph")
+    size = room / (SQUEEZE_FLOOR * units)                       # as wide as the space, narrowed as far as the typesetter goes
+    if glyph:
+        size = min(size, 1.25 * float(glyph))                   # and no larger than the source's characters allow
+    return {"size": size, "glyph": glyph, "undersized": small_for_source(size, glyph, wh, bool(rep.get("rotated")))}
 
 
 def blocks(report: dict, job: dict, base_dir: str, inventory=None) -> list[dict]:
@@ -335,8 +359,26 @@ def layout_findings(report: dict, job: dict, base_dir: str, page_rgb: np.ndarray
         # ---- a name the typesetter broke with a hyphen
         if names and len(b["lines"]) > 1:
             for name, hyphen in dict(_split_name(b["lines"], names)).items():
-                if hyphen:
-                    add(b, "name-split", f"the name {name} was hyphenated across two lines: a name is never broken; force the breaks with \"lines\" or shorten the line")
+                if not hyphen:
+                    continue
+                if not broken_once(b["lines"], name):
+                    add(b, "name-split", f"the name {name} was hyphenated inside a longer line: a name is broken only when it stands alone and one line "
+                        f"would be undersized; force the breaks with \"lines\" or shorten the line so the name stays whole")
+                    continue
+                # The name alone, broken once: the remedy the name rule gives when one line would be undersized.
+                # Whether it would be is worked out as the typesetter judges it, from the report's own figures.
+                one = one_line_size(b)
+                if one is None:
+                    add(b, "name-split", f"the name {name} is broken once with a hyphen: right where on one line it would be undersized; "
+                        f"where one line sets at a readable size, keep it on one", level="question")
+                elif one["undersized"]:
+                    add(b, "name-split", f"the name {name} is broken once with a hyphen. On one line it would set at about {one['size']:.0f} px where the "
+                        f"source characters were about {one['glyph']:.0f} px, which is undersized, so the break is the rule's remedy: check that it reads",
+                        level="question", one_line_size=round(one["size"], 1), source_glyph=one["glyph"])
+                else:
+                    add(b, "name-split", f"the name {name} is broken with a hyphen, but on one line it would set at about {one['size']:.0f} px"
+                        + (f" where the source characters were about {one['glyph']:.0f} px" if one["glyph"] else "")
+                        + ": a readable size, so it goes on one line", one_line_size=round(one["size"], 1), source_glyph=one["glyph"])
     # ---- size-spread: dialogue in one face on one page, largest against smallest. One finding a face, every block listed.
     by_face: dict[str, list] = {}
     for b in bs:
