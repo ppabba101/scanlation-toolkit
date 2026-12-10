@@ -10,20 +10,16 @@ it can be wrong.
 """
 from __future__ import annotations
 
-import base64
 import io
 import json
-import time
 import os
 import re
-import urllib.error
-import urllib.request
 
 import numpy as np
 from PIL import Image
 
+from . import chat
 from .common import die, load_rgb, write_json
-from .model import endpoint
 from .view import ruler_view
 
 PROMPT = """This is one page of a Japanese manga, shown with pixel rulers along the top and left edges (the numbers are page pixels). Find EVERY piece of Japanese lettering on it.
@@ -89,46 +85,11 @@ def cmd_secondread(a) -> None:
     view = ruler_view(img, 0, 0, a.scale, 100, False)
     buf = io.BytesIO()
     view.convert("RGB").save(buf, "JPEG", quality=90)
-    base, key = endpoint()
-    body = {"model": a.model, "max_tokens": 6000,
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": PROMPT},
-                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}}]}]}
-    # The gateway serves this model from more than one backend, and one of them refuses
-    # "max_tokens" ("use max_completion_tokens instead") while the other takes it: the same
-    # request failed in a second or passed, by turns. Send it one way, then the other, and
-    # say what the server said if both fail.
-    reply, why = None, ""
-    for attempt in range(4):
-        b = dict(body)
-        if attempt % 2:
-            b["max_completion_tokens"] = b.pop("max_tokens")
-        req = urllib.request.Request(base + "/chat/completions", data=json.dumps(b).encode(),
-                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=a.timeout) as r:
-                reply = json.loads(r.read())
-            try:                                        # one line per paid call, so a run's cost can be added up
-                lp = os.environ.get("MT_USAGE_LOG") or os.path.join("work", "image-calls.jsonl")
-                os.makedirs(os.path.dirname(lp) or ".", exist_ok=True)
-                with open(lp, "a") as fh:
-                    fh.write(json.dumps({"t": int(time.time()), "kind": "secondread", "model": a.model, "usage": reply.get("usage")}) + "\n")
-            except Exception:  # noqa: BLE001
-                pass
-            break
-        except urllib.error.HTTPError as e:
-            why = f"HTTP {e.code}: " + e.read().decode("utf-8", "replace")[:300].replace("\n", " ")
-            if e.code not in (400, 429, 500, 502, 503):
-                break
-            if e.code != 400 and attempt < 3:           # rate limit or a busy server: wait, do not hammer it
-                time.sleep(5 * (attempt + 1))
-        except Exception as e:  # noqa: BLE001
-            why = str(e)
-    if reply is None:
-        die(f"second reader call failed ({a.model}): {why}")
-    text = reply["choices"][0]["message"]["content"]
-    if isinstance(text, list):
-        text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+    try:
+        reply, _ = chat.ask(a.model, PROMPT, buf.getvalue(), a.timeout, "secondread")
+    except chat.ChatError as e:
+        die(f"second reader call failed ({a.model}): {e}")
+    text = chat.text_of(reply)
     m = re.search(r"\[.*\]", text, re.S)
     raw = None
     if m:
@@ -356,41 +317,8 @@ def _effects(o, out: list) -> None:
 def _ask(model: str, prompt: str, view: Image.Image, timeout: int, kind: str) -> str:
     buf = io.BytesIO()
     view.convert("RGB").save(buf, "JPEG", quality=90)
-    base, key = endpoint()
-    body = {"model": model, "max_tokens": 3000,
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}}]}]}
-    why = ""
-    for attempt in range(4):                              # max_tokens / max_completion_tokens by turns: see cmd_secondread
-        b = dict(body)
-        if attempt % 2:
-            b["max_completion_tokens"] = b.pop("max_tokens")
-        req = urllib.request.Request(base + "/chat/completions", data=json.dumps(b).encode(),
-                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                reply = json.loads(r.read())
-            try:                                          # one line per paid call, so a run's cost can be added up
-                lp = os.environ.get("MT_USAGE_LOG") or os.path.join("work", "image-calls.jsonl")
-                os.makedirs(os.path.dirname(lp) or ".", exist_ok=True)
-                with open(lp, "a") as fh:
-                    fh.write(json.dumps({"t": int(time.time()), "kind": kind, "model": model, "usage": reply.get("usage")}) + "\n")
-            except Exception:  # noqa: BLE001
-                pass
-            text = reply["choices"][0]["message"]["content"]
-            if isinstance(text, list):
-                text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
-            return text or ""
-        except urllib.error.HTTPError as e:
-            why = f"HTTP {e.code}: " + e.read().decode("utf-8", "replace")[:300].replace("\n", " ")
-            if e.code not in (400, 429, 500, 502, 503):
-                break
-            if e.code != 400 and attempt < 3:           # rate limit or a busy server: wait, do not hammer it
-                time.sleep(5 * (attempt + 1))
-        except Exception as e:  # noqa: BLE001
-            why = str(e)
-    raise RuntimeError(why or "no reply")
+    reply, _ = chat.ask(model, prompt, buf.getvalue(), timeout, kind, max_tokens=3000)
+    return chat.text_of(reply)
 
 
 def cmd_readback(a) -> None:

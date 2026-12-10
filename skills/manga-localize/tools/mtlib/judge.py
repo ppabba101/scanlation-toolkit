@@ -19,18 +19,15 @@ pages only: it has not been run on a real page, and how often it raises a false 
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
 import json
 import os
 import re
 import time
-import urllib.error
-import urllib.request
 
+from . import chat
 from .common import die, load_rgb, sha256_file, write_json
-from .model import endpoint
 from .view import ruler_view
 
 CATEGORIES = {
@@ -206,60 +203,16 @@ def lines_hash(lines: dict) -> str:
 
 
 def _post(model: str, prompt: str, jpeg: bytes, timeout: int) -> tuple[dict, float]:
-    """One paid call to the reader endpoint: the endpoint's whole answer and the seconds it took. Written to the
-    usage log once, when an answer arrives."""
-    base, key = endpoint()
-    body = {"model": model, "max_tokens": 6000,
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}}]}]}
-    why = ""
-    for attempt in range(4):                                # max_tokens / max_completion_tokens by turns: see read.cmd_secondread
-        b = dict(body)
-        if attempt % 2:
-            b["max_completion_tokens"] = b.pop("max_tokens")
-        req = urllib.request.Request(base + "/chat/completions", data=json.dumps(b).encode(),
-                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-        t0 = time.time()
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read()
-            seconds = round(time.time() - t0, 1)
-            try:
-                reply = json.loads(raw)
-            except ValueError:
-                reply = None
-            if not isinstance(reply, dict):                 # the call was made and may have been charged: keep what came back
-                reply = {"unreadable_body": raw.decode("utf-8", "replace")}
-            try:                                            # one line per paid call, so a run's cost can be added up
-                lp = os.environ.get("MT_USAGE_LOG") or os.path.join("work", "image-calls.jsonl")
-                os.makedirs(os.path.dirname(lp) or ".", exist_ok=True)
-                with open(lp, "a") as fh:
-                    fh.write(json.dumps({"t": int(time.time()), "kind": "translation", "model": model, "seconds": seconds,
-                                         "usage": reply.get("usage")}) + "\n")
-            except Exception:  # noqa: BLE001
-                pass
-            return reply, seconds
-        except urllib.error.HTTPError as e:
-            why = f"HTTP {e.code}: " + e.read().decode("utf-8", "replace")[:300].replace("\n", " ")
-            if e.code not in (400, 429, 500, 502, 503):
-                break
-            if e.code != 400 and attempt < 3:               # rate limit or a busy server: wait, do not hammer it
-                time.sleep(5 * (attempt + 1))
-        except Exception as e:  # noqa: BLE001
-            why = f"{type(e).__name__}: {e}"
-    die(f"the translation check call failed ({model}): {why}. Nothing was written; check the endpoint with `mt doctor` and run it again")
+    """One paid call to the reader endpoint: the endpoint's whole answer and the seconds it took (mtlib/chat.py,
+    which also writes the usage log: once for the answer, and once for each attempt that got none)."""
+    try:
+        return chat.ask(model, prompt, jpeg, timeout, "translation")
+    except chat.ChatError as e:
+        die(f"the translation check call failed ({model}): {e}. Nothing was written; check the endpoint with `mt doctor` and run it again")
     return {}, 0.0
 
 
-def reply_text(reply: dict) -> str:
-    try:
-        text = reply["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError):
-        return ""
-    if isinstance(text, list):
-        text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
-    return text if isinstance(text, str) else ""
+reply_text = chat.text_of
 
 
 def parse_reply(text: str) -> list | None:
