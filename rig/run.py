@@ -2,7 +2,7 @@
 """Chapter runner: keeps a fixed number of page agents busy over a folder of chapters, files what they finish,
 and stops by itself. No model watches it.
 
-  run.py init RUN_DIR --pages DIR    make a run folder: run.toml to fill in, an empty glossary, a series notes file
+  run.py init RUN_DIR --pages DIR    make a run folder: run.toml to fill in, an empty glossary, series.md to answer
   run.py run [RUN_DIR] [--lane NAME] work through the queue; safe to stop and start again (state is in queue.json).
                                      --lane: with that [lanes.NAME] agent, stopping by its allowance (see schedule.py)
   run.py status [RUN_DIR]            what is done, running, failed; pace; pages flagged for a look
@@ -298,13 +298,13 @@ class Run:
             sys.exit(f'[series] mode must be one of {", ".join(MODES)}')
         mode, body = MODES[s["mode"]]
         body = self.path(s["brief"]) if s["brief"] else os.path.join(self.skill, "prompts", body)
+        import context
         notes = ""
         if s["notes"] and os.path.exists(self.path(s["notes"])):
             with open(self.path(s["notes"])) as f:
-                text = f.read().strip()
+                text = context.plain(f.read())                      # without its comments: the unanswered questions of the template
             if text:
                 notes = "\nRules particular to this series (they outrank the general brief where the two differ):\n" + text + "\n"
-        import context
         notes += context.block(self, g["chapter"])                  # what came before this chapter, when a file says
         with open(os.path.join(HERE, "brief-head.txt")) as f:
             head = f.read()
@@ -886,13 +886,14 @@ def init(root, pages):
     if not os.path.exists(os.path.join(root, "glossary.json")):
         dump({k: [] for k in GLOSSARY_KEYS}, os.path.join(root, "glossary.json"))
     notes = os.path.join(root, "series.md")
-    if not os.path.exists(notes):
-        with open(notes, "w") as f:
-            f.write("")
+    if not os.path.exists(notes):                                   # the decisions to make once, as questions in comments:
+        template = os.path.join(REPO, "skills", "manga-localize", "prompts", "series.template.md")   # nothing reaches a brief until answered
+        with open(notes, "w") as f, open(template) as t:
+            f.write(t.read())
     q = Run(root).build()                                           # counted, not saved: the queue is cut when the run first starts,
     print(f"{root}: {len({g['chapter'] for g in q})} chapter(s), {sum(len(g['pages']) for g in q)} pages in {len(q)} groups "
           f"of {DEFAULTS['run']['group_pages']}.")                   # so group_pages and only can still be changed
-    print("Next, in run.toml: confirm [pages] rights_confirmed, set [agent] command. Write the series' own rules in series.md. Then `run.py run " + root + "`.")
+    print("Next, in run.toml: confirm [pages] rights_confirmed, set [agent] command. Answer the questions in series.md (the series' own rules). Then `run.py run " + root + "`.")
 
 
 def main(argv):

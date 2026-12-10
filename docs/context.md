@@ -124,3 +124,11 @@ One more question joins the two files. Where a line's `subject` names a characte
 
 Beyond that, this does not find the lines where the agent was confidently wrong about who is meant. Nothing
 here does.
+
+## The decisions file
+
+`run.py init` writes `series.md` as nine questions, each inside a comment with an example answer: honorifics
+suffix by suffix, name order, romanisation, address terms, how interjections, laughs and stutters are spelled,
+each dialect speaker's treatment, translator's notes, wordplay, and units, money and food. Write each decision
+under its comment. Everything outside the comments is added to every page agent's brief; the comments are not,
+so a file you have not answered adds nothing. Nothing checks finished pages against these decisions yet.

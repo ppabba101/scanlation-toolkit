@@ -25,7 +25,8 @@ that send image data to a model endpoint or a restore worker are listed in SKILL
 
 ## The series files
 
-They live in the run folder (`rig/run.py init` creates the first and third, empty):
+They live in the run folder (`rig/run.py init` creates the first, empty, and the third
+as a list of questions):
 
 - `glossary.json`: four lists, `characters`, `terms`, `signs`, `effects`. An entry is
   `{"ja": "<source text>", "en": "<the ONE English rendering>", "note": "<who they are and
@@ -38,9 +39,14 @@ They live in the run folder (`rig/run.py init` creates the first and third, empt
   finished lines with the glossary does not ask about them.
 - `styles.json`: every KIND of lettering the series uses (FONTS.md section 2). One style,
   one face, one weight.
-- `series.md`: the rules particular to this series, added to every page agent's brief:
-  the honorific policy with an example, name order, how stutters, laughter and trailing
-  off are written, anything a letterer new to the series gets wrong.
+- `series.md`: the rules particular to this series, added to every page agent's brief.
+  `init` writes it as nine decisions to make once, each a question with an example
+  inside a comment (`prompts/series.template.md`): honorifics suffix by suffix, name
+  order, romanisation, address terms, the spelling of interjections, laughs and
+  stutters, each dialect speaker's treatment, translator's notes, wordplay, and units,
+  money and food. Write each answer under its comment. Comments (`<!-- -->`) are left
+  out of the brief, so an unanswered file adds nothing to it. Nothing checks finished
+  pages against these decisions yet; they are instructions to the agents.
 - `synopsis.md` (optional, for you and for a read agent): who is who and what has
   happened, a paragraph per chapter. Page agents do not get it; what they get of the
   story is the chapter carry-in, and nothing longer.

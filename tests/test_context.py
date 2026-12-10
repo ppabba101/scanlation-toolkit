@@ -155,3 +155,33 @@ def test_the_skim_command_has_help_with_an_example(tmp_path):
     r = subprocess.run([sys.executable, os.path.join(ROOT, "rig", "run.py"), "skim", "--help"], capture_output=True, text=True, cwd=tmp_path)
     assert r.returncode == 0 and "example:" in r.stdout and "context/<chapter>.md" in r.stdout
     assert "run.py skim" in subprocess.run([sys.executable, os.path.join(ROOT, "rig", "run.py"), "--help"], capture_output=True, text=True).stdout
+
+
+# ---- the decisions file that `init` writes
+
+def test_init_writes_the_series_decisions_as_questions_that_reach_no_brief_until_answered(tmp_path):
+    root = make_run(tmp_path, chapters=(("ch1", 1),))
+    template = (root / "series.md").read_text()
+    for decision in ("HONORIFICS", "NAME ORDER", "ROMANISATION", "ADDRESS TERMS", "INTERJECTIONS, LAUGHS AND STUTTERS", "DIALECT", "NOTES",
+                     "WORDPLAY", "UNITS"):
+        assert f"<!-- {decision}" in template, decision
+    assert context.plain(template) == "", "every line of the template is inside a comment"
+    fresh = brief(root)
+    assert "Rules particular to this series" not in fresh and "HONORIFICS" not in fresh
+    answered = template.replace('is "Doctor" on its own. -->', 'is "Doctor" on its own. -->\n-san is dropped; -chan is kept.')
+    assert answered != template
+    (root / "series.md").write_text(answered)
+    text = brief(root)
+    assert "Rules particular to this series (they outrank the general brief where the two differ):\n-san is dropped; -chan is kept.\n" in text
+    assert "HONORIFICS" not in text and "NAME ORDER" not in text
+    (root / "series.md").write_text("")
+    assert brief(root) == fresh, "an empty notes file and an unanswered template give the same brief"
+
+
+def test_init_leaves_a_series_file_that_is_already_there(tmp_path):
+    (tmp_path / "pages" / "ch1").mkdir(parents=True)
+    Image.new("RGB", (60, 90), (255, 255, 255)).save(tmp_path / "pages" / "ch1" / "001.png")
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "series.md").write_text("mine\n")
+    rig.init(str(tmp_path / "run"), str(tmp_path / "pages"))
+    assert (tmp_path / "run" / "series.md").read_text() == "mine\n"

@@ -7,7 +7,7 @@ that have not yet been run on a real series.
 ## Job A: write the series files (once, before any page is lettered)
 
 Run folder: `<RUN_FOLDER>` (made by `rig/run.py init`: it holds `run.toml`, an empty
-`glossary.json` and `series.md`). Chapters: `<PAGES_FOLDER>`, one folder of page images
+`glossary.json`, and `series.md` as a list of questions in comments). Chapters: `<PAGES_FOLDER>`, one folder of page images
 per chapter. The tool is `python <skill folder>/tools/mt.py`.
 
 The operator of this run is responsible for having the right to work on these pages.
@@ -31,10 +31,13 @@ folder. You call no model tool: `grid` and `crop` are local.
    - `effects`: each sound that recurs, with ONE English word; in `note`, what it is the
      sound of and how it is drawn when that is constant. A sound that means the same
      thing is the same word in every chapter
-3. Write `series.md`, the rules every page agent is given: honorifics (kept, dropped or
-   mapped, with an example), name order, how stutters, laughter and trailing off are
-   written, and anything about this series a letterer new to it would get wrong. Short:
-   it is added to every brief.
+3. Write `series.md`, the rules every page agent is given. It holds one question per
+   decision, each inside a comment: answer every one that applies in a line or two
+   under its comment, outside the comment marks (honorifics suffix by suffix with an
+   example, name order, romanisation, address terms, how interjections, laughter,
+   stutters and trailing off are spelled, each dialect speaker's treatment, notes,
+   wordplay, units), then anything else about this series a letterer new to it would
+   get wrong. Short: everything outside the comments is added to every brief.
 4. Write `styles.json` (FONTS.md section 2, template in `prompts/styles.template.json`):
    one style for each KIND of lettering the series uses. One style, one face, one
    weight. Name styles for the voice, not the look.
