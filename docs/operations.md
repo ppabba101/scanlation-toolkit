@@ -41,21 +41,26 @@ log under `groups/.old/`; `cost` counts those attempts too, since their tokens w
 What to know:
 
 - Codex without `--json` prints no usage the runner can read, and its stream names no model. With `--json` the
-  event stream replaces the readable output in `agent.log`; add `-o report.txt` to keep the agent's final report
-  as text.
+  event stream replaces the readable output in `agent.log`; add `-o last-message.txt` to keep the agent's last words
+  as text. (Not `report.txt`: the agent writes that file itself, and Codex then ends with an error.)
 - For Codex the runner adds up every `turn.completed` line in the file. One `codex exec` makes one such line. A
   wrapper that resumes a thread has not been tried: whether a resumed thread reports only its new turn is not
   known.
 - For Claude Code the per-model table (`modelUsage`) is used, which includes subagents. A session that is resumed
   reports its whole total again, so only the last result of each session is counted.
-- The image-model and reader calls that the page tools make are not agent tokens and are not in these figures.
-  They are counted as calls (`max_paid_calls`, and `paid calls` in `run.py status`). A group put back with
+- Page checks answered by Claude Code are in these figures too, because it says what each one cost. On 18 pages they were
+  a fifth of the whole. Calls to an image model or to a model endpoint name no cost and are not in them.
+  Every call is counted as a call (`max_paid_calls`, and `paid calls` in `run.py status`). A group put back with
   `requeue`, or run again after its runner died, keeps the count of the attempt it replaces: those calls were
   made, so they still count toward the cap of the run they were made in and still show in `status`.
 
-### Money, only from your own prices
+With `[owner] on = true` a group's figures are the sum of everybody who worked on it: owner, readers and menders. The
+agents that wrote a chapter's script and those that read it at the end have lines of their own. All of them count toward `max_usd`.
 
-The toolkit ships no price. To see money, write `prices.toml` in the run folder: one table per model, in money
+### Money
+
+The toolkit ships no price. Claude Code says itself what each job cost, at list price, and that figure is used as it
+stands. For any other agent, or to count at prices of your own, write `prices.toml` in the run folder: one table per model, in money
 per million tokens.
 
 ```toml
@@ -75,8 +80,8 @@ A model is looked up by the name its log gives, then by the group's agent or lan
 overstates the cost: in the logs this was checked against, nine tokens in ten were cached input, so give that
 price. A model with no table is named at the end of the report and is in no money figure.
 
-With no `prices.toml`, `cost` prints tokens and says that no price was given. The money figure is your prices
-times the tokens the tool reported. It is not a bill, and agents on a subscription cost what the subscription
+With no `prices.toml` and an agent whose tool names no cost, `cost` prints tokens and says that no price was given.
+The money figure is an estimate and not a bill, and agents on a subscription cost what the subscription
 costs whatever this says.
 
 ### A cap in money: `[run] max_usd`
@@ -86,16 +91,18 @@ costs whatever this says.
 max_usd = 40
 ```
 
-Once the agents of this run (the groups started since `run.py run` began) have used that much by your prices, no
-new group is started; the running ones finish. It is enforced only when `prices.toml` exists:
+Once the agents of this run (the groups started since `run.py run` began) have used that much, no new group is
+started; the running ones finish, and what a job cost is known only when it ends. So leave room for the groups that
+are under way: with three at work, about three groups' worth. For a limit on a single job, set `CLAUDE_MAX_USD` for
+`rig/agents/claude-agent.sh`.
 
-- no price file: the cap is not applied, and `run.log` says so once;
+- no price file, and an agent whose tool names no cost: the cap is not applied, and `run.log` says so once;
 - a price file that cannot be read: no group is started and the reason names the fault, so a typing mistake
   cannot turn a capped run into an uncapped one;
 - a group whose tokens are unknown, or whose model has no price, adds nothing to the figure. Run
   `run.py cost` after the first group to see that yours are being counted before relying on the cap.
 
-It caps agent tokens only. Use `max_paid_calls` for the image-model and reader calls.
+It caps what the agents used, and page checks where Claude Code answers them. Use `max_paid_calls` for calls to an image model or a model endpoint.
 
 ## A stuck agent: `[run] idle_minutes`
 

@@ -3,6 +3,41 @@
 Figures are from the authors' own use and are stated with what they were measured on. Nothing here is a
 benchmark against other tools. Pages belong to their owners and are not reproduced.
 
+## The way it works now
+
+The tables further down are from earlier methods. Today a chapter's English is written first and one agent owns about six pages
+([one-owner.md](one-owner.md), [consistency.md](consistency.md)); drawn effects stay, with a small word beside each. Claude Opus 5.6 at medium effort does all of it.
+
+| | Pages | Cost a page at list price | Time | Faults a reader would notice |
+|---|---|---|---|---|
+| Our own book, 10 chapters in a row, about 11 agents at a time on an 18 GB laptop | 490 | $2.00 to $3.00 in the five chapters that were counted in full | median 30 minutes for six pages; 517 pages in 4.0 hours | none seen |
+| An agent that was given only this folder and 18 raw scans, two groups at a time | 18 | $1.82 ($1.40 agents, $0.43 page checks) | about 70 minutes with cleaning and script | none seen; three small lettering spots it named itself |
+
+"None seen" means that every page was laid beside its original at reading size and looked at by the same model family that made it, not that
+a professional proofread it. On subscriptions nobody was billed these sums.
+
+## Webtoons
+
+Korean, colour, long strips. Twenty runs over first chapters or stretches of 16 to 60 pieces (a piece is one cut of the strip, about a screen or
+two) from fifteen series, lettered by GPT-6.2 Sol agents at high effort, two to five at a time on the same laptop. Each series was set up by a fresh agent
+that had this folder and one sentence. Medians and sums; no money figure, since all of it ran on a subscription.
+
+| | Runs | Pieces | Median time a run | Image-model calls a run | New input, cached input, output a piece |
+|---|---|---|---|---|---|
+| Drawn effects replaced by English ones | 13 (10 series) | 298 | 70 minutes | 30 to 126, median 75 | 77k, 2.1M, 10k tokens |
+| Drawn effects kept, a small word beside each | 7 (6 series) | 248 | 82 minutes | 0 to 17 | 66k, 1.3M, 7k tokens |
+
+The time is from the first file of a run to its last and grows with the length of the piece of strip, not only with its difficulty. Every page was laid beside its original and looked at by a model of the
+other family; a person looked through most of the runs. What they found is in [lessons.md](lessons.md), and most of it was mended in the tools between
+runs, so the later runs are better than the earlier ones and the table mixes them.
+
+What still goes wrong now and then on such pages:
+
+- **Replaced effects in red** come out a shade brighter than the original's.
+- **Pale handwriting with an outline** can look thin beside the source; the check for pale lines does not judge it.
+- **The same lettering shown twice** in a chapter (a page seen again in a flashback) has an instruction and no trial yet.
+- **No webtoon has been carried over many chapters.** Four series had a second or third chapter done, each as a run of its own.
+
 ## One long run
 
 One series, cleaned 2x scans (pages about 2,000 by 3,000 px), dialogue **and** sound effects, four pages per
@@ -107,6 +142,6 @@ test pages only, so nothing here measures it.
 
 ## What has not been measured
 
-Other languages, colour-heavy pages at scale, double-page spreads, how the review loop performs on a full real
-chapter, and the generic runner and scheduler in this repository on a real subscription run (they are the
-private rig's logic rewritten and tested with stand-in agents).
+Languages other than Japanese and Korean, a webtoon over many chapters, double-page spreads, how the review loop performs on a full real
+chapter, and the runner in this repository over more than one chapter of a subscription run (it has lettered two of 18 pages each;
+the long runs were made with the private rig it was rewritten from).

@@ -23,6 +23,16 @@ attempt the endpoint refused, or that never reached it, is not logged.
 operator. It is only worth its cost when `MT_READ_MODEL` is from another model family than the agent that
 translated.
 
+**With only a Claude Code login and no endpoint**, let the readers go through the `claude` command:
+
+```bash
+MT_READ_MODEL=claude:claude-opus-5-6:low      # claude:MODEL:EFFORT, in the same .env
+```
+
+Everything then works except redrawing sound effects with an image model, so choose `[series] mode = "notes"` or
+`"dialogue"`. Page checks at low effort read 168 of 172 Japanese lines the same as GPT-6.2 Sol did, and cost about
+$0.15 a page and look at list price, against $0.08. At most `MT_CLAUDE_READERS` (14) run at a time.
+
 A metered API key works with nothing else to set up. The rest of this page is for running those calls on a
 subscription instead.
 
@@ -61,7 +71,7 @@ their decision, not this project's, and it can change. Use your own accounts onl
    MT_IMAGE_API_KEY=<the client key from config.yaml>
    ```
    ```bash
-   python skills/manga-localize/tools/mt.py doctor      # "N models listed", and the two models it will use
+   python skills/manga-localize/tools/mt.py doctor --try   # "N models listed", the two models it will use, and one small picture read
    ```
 
 ### What failure looks like

@@ -17,7 +17,7 @@ eat into the next one. No model takes part in the decision, and nothing here is 
    end_before_reset_minutes = 45 # and this long before the reset, so it cannot roll into the next period
 
    [lanes.codex]
-   agent = '''codex exec -m <model> -c model_reasoning_effort=high --skip-git-repo-check -C "$PWD" "$(cat brief.txt)"'''
+   agent = '''codex exec -m <model> --effort high --skip-git-repo-check -C "$PWD" "$(cat brief.txt)"'''
    usage = "python3 /path/to/rig/extras/codex_allowance.py json --probe <model>"
    rate = 8.8                    # points of the weekly allowance a run spends an hour at this lane's workers
    workers = 8

@@ -10,7 +10,8 @@ python skills/manga-localize/tools/mt.py doctor
 ```
 
 `mt doctor` makes no paid call. It lists what is missing: packages, the model endpoint, where art restoration
-will run, and which agent command-line tools it found.
+will run, and which agent command-line tools it found. A model on the endpoint's list may still refuse pictures or be out of
+allowance, so before the first page run `mt doctor --try` once: it shows the reader one small picture and says whether it was read.
 
 To prove the endpoint end to end before a run, there is one test that is off unless you ask for it. It draws a
 made-up panel with a Japanese sound effect, asks the image model to re-letter it once, and checks that the call
@@ -89,22 +90,60 @@ figure; it cannot see a face. Tried on drawn test pages only.
 
 ## 3. A chapter or a series, with the runner
 
-Put each chapter's pages in its own folder (file names in reading order), then:
+The runner wants one folder a chapter, with file names in reading order. From a folder of raw images or archives:
+
+```bash
+python rig/intake.py look /path/to/raw --out work/intake   # a report, numbered thumbnails, and plan.json
+$EDITOR work/intake/plan.json                              # where chapters begin, what to leave out, double pages to split
+python rig/intake.py sort work/intake /path/to/chapters    # copies; the originals are not changed
+```
+
+The pieces of a long vertical strip (manhwa, webtoons) are joined and cut again in the empty bands between panels.
+A strip in short slices has the shape of ordinary pages; it is recognised by the drawing that goes on from one image to
+the next. Look at the sheet of cuts before you go on: the tool
+sees empty bands, not sentences, and it can put a caption on another page than its picture. `sort --at` sets the cuts by hand.
+Set `direction = "ltr"` and `language = "Korean"` under `[owner]`. Then:
 
 ```bash
 python rig/run.py init runs/my-series --pages /path/to/chapters
 $EDITOR runs/my-series/run.toml            # confirm your right to the pages; the agent command; how many agents
 $EDITOR runs/my-series/series.md           # this series' own rules: names, honorifics, tone
-python rig/run.py skim runs/my-series      # optional: a short background note per chapter (context.md)
+python rig/run.py script runs/my-series    # optional: write the chapters' English now and read it first; `run` does it anyway
 python rig/run.py run runs/my-series       # safe to stop and start again
 python rig/run.py status runs/my-series    # or open runs/my-series/status.html, which the runner keeps up to date
 python skills/manga-localize/tools/review.py serve runs/my-series
 ```
 
+A new run is set up for [one agent owning its pages](one-owner.md): the chapter is written first, and a reader who
+did not make the pages looks at them before they are filed. Set `[owner] on = false` for the long brief without that
+look. There, `run.py skim` writes a short background note for each chapter ([context.md](context.md)). `[series] mode`
+says what happens to drawn sound effects: `"full"` replaces them, `"notes"` keeps them and sets a small English word
+beside each, `"dialogue"` leaves them alone.
+
+**With a Claude Code login and nothing else**, these lines are enough. The drawn effects stay, and nothing is billed
+beyond the plan:
+
+```toml
+# run.toml
+[agent]
+command = "sh /path/to/scanlation-toolkit/rig/agents/claude-agent.sh"
+[owner]
+reader_command = "CLAUDE_EFFORT=low sh /path/to/scanlation-toolkit/rig/agents/claude-agent.sh"
+[series]
+mode = "notes"
+[run]
+max_agents = 4            # all agents together: a laptop with 18 GB ran 14 with little else open
+```
+
+```bash
+# .env in the same folder
+MT_READ_MODEL=claude:claude-opus-5-6:low
+```
+
 Start with `workers = 1`, one short chapter (`only = ["ch-001"]`) and a `max_paid_calls` you are comfortable
 with: that cap stops new groups once the run's agents have made that many image-model and reader calls. It does
-not cap what the agents themselves cost: `run.py cost` shows the tokens they used, and `max_usd` caps them by
-prices you supply ([operations.md](operations.md)). Look at every page of it before starting more: the first chapter
+not cap what the agents themselves cost: `run.py cost` shows the tokens they used, and `max_usd` caps them,
+by what Claude Code reports or by prices you supply ([operations.md](operations.md)). Look at every page of it before starting more: the first chapter
 is where you find what `series.md` and the glossary need to say. Tested agent command lines are in
 [`rig/agent-commands.md`](../rig/agent-commands.md).
 
@@ -115,6 +154,8 @@ What the runner does and does not do:
 - It stops starting groups on a `PAUSE` file, low disk, the paid-call cap, your own `[stop]` command, or five jobs
   in a row that end at once with nothing (a broken command, an expired login). It never retries a failed group
   by itself: `run.py requeue GROUP` (the last attempt's files are set aside under `groups/.old/`, not deleted).
+- `run.py revise RUN CHAPTER` goes over a finished chapter once more: the drawing stays, weak lines and badly placed text are
+  changed, and the old pages are kept ([one-owner.md](one-owner.md)).
 - It will not start until `rights_confirmed = true` in `run.toml`. Agents run your command unattended with
   whatever permissions you gave their CLI: run it in a folder, user account or container you are content for an
   agent to have.

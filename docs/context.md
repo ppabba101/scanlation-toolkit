@@ -13,7 +13,7 @@ Everything here is optional. A run folder without these files behaves as it did 
 ## The chapter carry-in
 
 `RUN_DIR/context/<chapter>.md` is a short note on what came before a chapter. `<chapter>` is the chapter's name
-as `run.py status` and the `out/` folder show it. When the file exists, the runner puts it in the brief of every
+as `run.py status` and the `out/` folder show it: a folder "Volume 1 preview" is `Volume-1-preview` there. When the file exists, the runner puts it in the brief of every
 group of that chapter, marked as background that is not on the pages and is not to be lettered.
 
 About 150 words, under four labels. An example with invented people:

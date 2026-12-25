@@ -249,3 +249,10 @@ read. These files hold page images and their text: keep them as private as the p
   good. That judgment is yours, from the before and after.
 - The viewer has been exercised on made-up pages and in the test suite; it has not yet been used to review a
   full real chapter.
+
+## Two versions next to each other
+
+`python rig/compare.py OUT.html "Korean=RAW/ch-01" "English=RUN/out/ch-01"` writes one page to open in a browser: both versions on one scroll
+bar, a divider to drag across the picture, or one version at a time with the other on the space bar. It matches pages by file name, so it also shows an old edition beside a new
+one, or two models on the same pages; give it three folders and they stand in columns, with a menu for each side in the other ways of looking. Written before the run is finished, it shows new pages after a
+reload. `--embed` puts the pictures into the file, to take to a phone; that file is the pages themselves, so treat it like them. For manga pages add `--gap 12`; a strip needs none.

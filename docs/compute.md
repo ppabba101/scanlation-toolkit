@@ -12,7 +12,7 @@
 
 `MT_RESTORE_BACKEND` is a list tried in order: `local`, `http`, `modal`. The default is `local`.
 
-- **local.** `pip install torch`. Works on CPU; a restore of a large page can take a minute and several GB of
+- **local.** `pip install "torch<2.16"` (2.16 took out the function that reads the model file). Works on CPU; a restore of a large page can take a minute and several GB of
   memory. With many agents on one machine, memory is the limit: `MT_LAMA_SLOTS` (restores at a time, default 1)
   and `MT_LAMA_MAX_PX` (largest crop worked at once) bound it.
 - **http.** Any machine with a GPU: your own, a rented one (RunPod, Lambda, Vast, a cloud VM), reached over a
@@ -20,7 +20,7 @@
 
   ```bash
   # on the GPU machine
-  pip install torch numpy pillow
+  pip install "torch<2.16" numpy pillow
   python restore_server.py --host 0.0.0.0 --port 8765 --token "$SECRET"      # it refuses any host but this machine without a token
   # where the pages are
   export MT_RESTORE_BACKEND=http,local MT_RESTORE_URL=http://gpu-host:8765 MT_RESTORE_TOKEN="$SECRET"
