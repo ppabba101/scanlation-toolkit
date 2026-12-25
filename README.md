@@ -1,98 +1,23 @@
 # scanlation-toolkit
 
-Tools, briefs and a runner with which LLM coding agents translate and re-letter Japanese comic pages into
-English, and a review loop for the human who signs the pages off.
+**Point your coding agent at a folder of untranslated manga or manhwa, and get back pages that read as if they were drawn in English.**
 
-It is not a one-click translator. A coding agent (Codex, Claude Code, Gemini's Antigravity CLI, pi, or any agent
-that can read a brief and run shell commands) does a page the way a letterer would: reads it, lists every piece
-of lettering, masks it, erases it, typesets the English, redraws the sound effects, and checks its own work with
-tools that measure instead of guessing. You then review the result and send corrections back cheaply.
+![Before and after: a drawn crash and a shout, in Japanese and in English](examples/give-my-regards-to-black-jack/english/effect.jpg)
 
-**You must have the right to work on the pages you feed it.** Nothing in this repository fetches, includes or
-distributes manga, and the chapter runner will not start until you confirm that right in its settings.
+The balloons, the signs and the drawn sound effects, with the art behind them put back.
 
-## Why it is built this way
+## Try it
 
-The usual design for this job is a pipeline: detect text, OCR it, translate it, inpaint, render, each stage a
-fixed program handing structured data to the next, with a model called at set points. This project is the
-opposite, on purpose.
+You need the right to translate your pages, and a coding agent such as Claude Code or Codex. Clone this repository, open
+your agent in it and say:
 
-- **A small toolkit, not a pipeline.** Each tool does one plain thing to a picture (crop, mask, erase, typeset,
-  compare) and writes an image you can look at. There is no hidden state between them and nothing decides for
-  the agent what a page contains.
-- **Run in a harness the model already knows.** Coding agents are trained to read a document, run shell
-  commands, look at the result and try again. That is exactly how a page gets lettered, so the method is a
-  document (`SKILL.md`) and the interface is the command line. Nothing has to be taught about a framework.
-- **Judgement stays with the model, measuring stays with the tools.** A page that breaks the pattern (a shout
-  drawn across two panels, lettering on a curved sign) is handled the way a person would handle it: look closer,
-  pick another tool. A pipeline has to have foreseen it.
-- **It parallelises by starting more agents.** Jobs are independent folders. Twenty agents on a chapter is the
-  same setup as one, and consistency comes from shared files (a glossary, a style sheet) instead of shared code.
-- **It is easy to change.** Most changes to how pages are done are edits to a brief or a rule in the method, not
-  to code. A series with odd needs gets its own rules file.
+> I have these images in `~/scans/my-series`. I want to scanlate this series.
 
-The use this was shaped by is working through long runs of older series that never had an English release:
-thousands of pages, done unattended, where the cost of a page and the ability to keep many agents busy matter
-more than shaving seconds off one page. This is the author's view of the trade, not a benchmark: the price is
-that an agent spends minutes of model time per page (figures in [docs/results.md](docs/results.md)), and that
-quality depends on the agent you give it.
+That's all. The agent reads [AGENTS.md](AGENTS.md), looks at your pages, asks you a few questions and does one chapter
+for you to judge before it goes on.
 
-## What is in here
-
-| Path | What it is |
-|---|---|
-| `skills/manga-localize/` | The method (`SKILL.md`, `BUBBLES.md`, `FONTS.md`, `CHAPTER.md`, `SERIES.md`), the agent briefs (`prompts/`), 29 openly licensed font families, and the page tools: `tools/mt.py` (31 subcommands), plus `pack.py` for archives |
-| `skills/manga-localize/tools/review.py` | Human review: notes on regions, free re-typesetting, agent fixes, accept, undo, a proofreading sheet, a random sample of pages to read in full |
-| `skills/scan-clean/` | Cleaning and upscaling raw scans before lettering |
-| `rig/` | The chapter runner (`run.py`) with its token ledger, status page and watchdog, an optional scheduler for subscription allowances (`schedule.py`), agent wrappers |
-| `docs/` | [quickstart.md](docs/quickstart.md); [review.md](docs/review.md), the review loop; [views.md](docs/views.md), what an agent looks at and how large it is; [context.md](docs/context.md), story context for agents that work apart; [operations.md](docs/operations.md), leaving a run unattended; [library.md](docs/library.md), archives a reader app can use; [compute.md](docs/compute.md); [gateway.md](docs/gateway.md); [scheduling.md](docs/scheduling.md); [results.md](docs/results.md), what was measured |
-| `tests/` | The test suite (no model, no paid call), one opt-in paid smoke test, and the release gate |
-
-## How a page is done
-
-1. **Read.** The agent looks at the page at several scales and writes `inventory.json`: every balloon, caption,
-   sign and drawn sound effect, with its box, the Japanese and the English.
-2. **Mask and erase.** Lettering inside a balloon is filled with the balloon's own white. Lettering over art is
-   masked and the art behind it restored by an inpainting network (LaMa), on this machine or a GPU you point it at.
-3. **Typeset.** `mt letter` sets the English from `job.json` deterministically: balloon-shaped line breaking, one
-   size per kind of lettering, fonts by role. No model is involved, so a change of wording later costs nothing.
-4. **Sound effects.** A drawn effect is redrawn by an image-editing model on a crop; only the new strokes are
-   composited back, so the art around it cannot change.
-5. **Check.** Pixel diff limited to the masks, leftover-lettering and lost-art measures, a second reader from
-   another model family, a read-back of every English effect letter by letter.
-6. **Review.** A person looks. `review.py serve` shows each page; click a region, type the line you want, and it
-   is re-set while you watch. What needs an agent is staged with a short brief and comes back as a candidate.
-
-Two rules hold everywhere: **no box, plate or panel is ever drawn behind lettering to make it fit**, and **a
-model's output is evidence, not truth**: every paid call leaves a receipt and is checked afterwards.
-
-Around those steps. Each of these was tried on drawn test pages or with stand-in agents only, unless its own
-document says otherwise:
-
-- **Views sized for a model.** Every picture a tool writes for looking at is fitted to a stated budget and prints
-  its scale. `mt tiles` puts every region on numbered sheets, source beside result; `mt crop --rotate` shows
-  slanted lettering level; `mt probe` says what is at a point before a mask is grown from it.
-  [docs/views.md](docs/views.md)
-- **Checks that need no model.** `mt lint` names faults in the English and in the set lettering, `mt check
-  --interiors` lists ink left inside a balloon that is not the new lettering, and `mt capacity` says how much
-  English each balloon holds before the wording is settled.
-- **A second model on the translation.** `mt secondread --translation` shows a model from another family the
-  page with each line's Japanese and English; what it reports is a question for the reviewer, never a change.
-  [docs/review.md](docs/review.md)
-- **Story context for agents that work apart.** A carry-in for each chapter, a cast sheet in the glossary, and
-  for each line who speaks, to whom and about whom, with `unclear` going to the reviewer as a question.
-  [docs/context.md](docs/context.md)
-- **Runs left unattended.** What each group's agent used in tokens, and in money at prices you supply; a status
-  page; the time and budget printed to the agent after every tool command; a notice or a stop for an agent that
-  has written nothing. [docs/operations.md](docs/operations.md)
-- **A library a reader app can use.** Chapters packed into a series folder with metadata, a record of how the
-  pages were made, a check of each archive against the finished pages, and a random sample of pages for a person
-  to read in full. [docs/library.md](docs/library.md)
-- **Typesetting.** Pair kerning read from the font file, the right capital I for all-capitals lettering, type
-  never narrowed below 90% of its width, a joined balloon cut where its lobes meet, and a name that would be
-  undersized broken once at a syllable.
-
-## Start
+<details>
+<summary><b>Rather set it up by hand?</b></summary>
 
 ```bash
 git clone <this repository> && cd scanlation-toolkit
@@ -102,33 +27,93 @@ pytest -q                                  # a few minutes, nothing paid (one op
 python skills/manga-localize/tools/mt.py doctor
 ```
 
-Then [docs/quickstart.md](docs/quickstart.md): the review loop on made-up pages in two minutes, one real page
-with an agent, a chapter with the runner.
+Then the [quickstart](docs/quickstart.md): the review page on made-up pages in two minutes, one real page with an agent,
+a chapter with the runner.
+</details>
 
-## What it costs and how good it is
+## What it looks like
 
-Measured on one long run (2,094 pages of one series, dialogue and sound effects, four pages per agent job): a
-median of 32 minutes per four-page job and about $0.90 a page in agent tokens at list price on a GPT-class model
-at high effort, image-model calls not included. Dialogue-only pages are several times cheaper. Sampled pages are
-mostly clean; the defects that get through, and what catches them, are listed in [docs/results.md](docs/results.md).
-Read it before you plan a series.
+A fresh agent that had only this repository made these from two untouched pages, in about 35 minutes, setup included.
+No person corrected them.
 
-## Compute
+![A whole page, Japanese on the left and English on the right](examples/give-my-regards-to-black-jack/english/page-017.jpg)
 
-Everything but art restoration and the model calls is plain Python on a laptop. Restoration runs locally (CPU or
-GPU, about 200 MB of model), on any GPU box with `tools/restore_server.py`, or as a Modal app; see
-[docs/compute.md](docs/compute.md). Model calls go to one OpenAI-compatible endpoint of your choice; a gateway
-that serves your subscriptions is described in [docs/gateway.md](docs/gateway.md).
+| Balloons and a snore | Effects in the artist's own style |
+|:---:|:---:|
+| <img src="examples/give-my-regards-to-black-jack/english/balloons.jpg" alt="Two speech balloons and a drawn snore, before and after" width="520"> | <img src="examples/give-my-regards-to-black-jack/english/scrub.jpg" alt="Three drawn scrubbing sounds, before and after" width="280"> |
 
-## Licence
+<sub>**Give My Regards to Black Jack** by **SHUHO SATO** (ブラックジャックによろしく, 佐藤秀峰), used under the publisher's
+[free-use terms](https://densho810.com/free/). English lettering added. [Credit and terms](examples/give-my-regards-to-black-jack/CREDIT.md).</sub>
 
-MIT (`LICENSE`). Fonts and downloaded models keep their own licences: `THIRD_PARTY.md`. One of them matters in
-practice: the upscaling models that `skills/scan-clean` downloads are CC BY-NC 4.0, so that one feature is for
-non-commercial use. No code from GPL projects is included.
+## What it does
 
-## Status
+- **Cleans the scans.** Sorts files into chapters, spots missing pages, takes out yellowing and dust, enlarges small scans.
+- **Translates the whole chapter first.** Names, voices and running jokes are settled before a single page is lettered.
+- **Letters like a letterer.** Text sits in the middle of its balloon at one steady size. Signs keep their slant and curve.
+- **Handles sound effects your way.** Redraw them in English, or keep the originals with a small word beside each.
+- **Checks its own work.** A second agent that didn't make the page compares it with the original and sends faults back.
+- **Works through a series.** Many agents side by side, sharing one glossary and one style sheet.
+- **Leaves the last word to you.** Click a line in the review page, type a better one, and it is set again while you watch.
 
-A first release. The page tools and the method were used on a few thousand pages; the generic runner, the
-scheduler and the review loop in this repository are rewrites of a private rig, covered by tests with stand-in
-agents and drawn pages, and have not yet carried a real run of their own. [docs/results.md](docs/results.md) says
-what was measured and what was not.
+It reads Japanese right to left, and colour webtoons in long strips.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Your scans] --> B[Sort and clean]
+    B --> C[Write the chapter<br>in English]
+    C --> D[Letter the pages<br>many agents at once]
+    D --> E{Fresh reader<br>compares with<br>the original}
+    E -- fault found --> D
+    E -- good --> F[You review]
+    F --> G[Finished chapter]
+```
+
+There is no fixed pipeline deciding what a page contains. The agent looks at the page, picks a tool, looks at the result
+and tries again, the way a person would. Two rules hold everywhere: no box is ever drawn behind text to make it fit, and
+nothing a model says is trusted until it has been checked.
+
+[How it works in full](docs/how-it-works.md)
+
+## What it costs, and what still goes wrong
+
+| | Per page | Time |
+|---|---|---|
+| Effects kept, small English word beside each | $2.00 to $3.00 at list price (Claude Opus 5.6), checks and repairs included | 16 to 30 minutes for a group of 4 to 6 pages |
+| The older long brief, effects redrawn | about $0.90 at list price (a GPT-class model), image calls not included | about 32 minutes for 4 pages |
+
+A Claude or ChatGPT subscription can carry the work instead ([gateway](docs/gateway.md), [scheduling](docs/scheduling.md)).
+
+Be ready for this:
+
+- **Black-and-white manga** is the best tested: a few thousand pages with these tools and methods.
+- **Webtoons** went the whole way on first chapters or stretches of fifteen series. None has been carried over many chapters yet.
+- Redrawn red effects can come out a little too bright, and pale outlined handwriting is still weak.
+- The runner in this repository was tried on single chapters, not yet on a long run of its own.
+
+All the measurements: [results](docs/results.md). Every mistake we met, with its cause and cure: [lessons](docs/lessons.md).
+
+## Find your way round
+
+| I want to… | Read |
+|---|---|
+| start | [quickstart](docs/quickstart.md), or let your agent read [AGENTS.md](AGENTS.md) |
+| know how pages are made and checked | [how it works](docs/how-it-works.md), [one owner per page](docs/one-owner.md), [what an agent looks at](docs/views.md) |
+| keep names, voices and story straight | [consistency](docs/consistency.md), [story context](docs/context.md) |
+| give a series one look | [typography](docs/typography.md) |
+| correct pages myself | [the review loop](docs/review.md) |
+| run a whole series unattended | [operations](docs/operations.md), [scheduling](docs/scheduling.md), [computers and GPUs](docs/compute.md), [model access](docs/gateway.md) |
+| read the result in a comic app | [library](docs/library.md) |
+| see what was measured and what went wrong | [results](docs/results.md), [lessons](docs/lessons.md) |
+
+The tools live in `skills/manga-localize/`: `tools/mt.py` (51 subcommands), the prompts, and 33 openly licensed font
+families. `skills/scan-clean/` cleans scans, and `rig/` runs many agents.
+
+## Rights and licence
+
+**Only work on pages you have the right to use.** The toolkit fetches no comics, and the runner won't start until you
+confirm that right. The few sample pages in `examples/` are free to share; [SOURCES.md](examples/SOURCES.md) says where each is from.
+
+The code is [MIT](LICENSE). Fonts and downloaded models keep their own licences ([THIRD_PARTY.md](THIRD_PARTY.md)). One matters in
+practice: the enlarging models used by `skills/scan-clean` are for non-commercial use only. No code from GPL projects is included.

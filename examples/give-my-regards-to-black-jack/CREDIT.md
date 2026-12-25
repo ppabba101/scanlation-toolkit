@@ -11,3 +11,6 @@ at https://densho810.com/free/, used under the terms of use published on that pa
 revised 2017-08-31). They are not under this repository's MIT licence. If you copy or adapt them, the same terms
 apply to you: show the title and author exactly as above, use only the publisher's own data, and report your use
 to the publisher by email within one month of publishing it.
+
+The pictures in `english/` are adaptations: the same two pages with the Japanese lettering replaced by English, set beside the
+original. The translation and lettering were made with this toolkit and are not the author's or the publisher's.
