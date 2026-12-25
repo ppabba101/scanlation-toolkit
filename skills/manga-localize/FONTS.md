@@ -5,7 +5,8 @@ lettering is; the role table in `tools/mtlib/letter.py` says which face that is 
 machine (a licensed professional family if one is installed, else the bundled open ones;
 SKILL.md lists the bundled face for each role). So an agent's job is only to decide what
 each piece of source lettering IS. This file is how to decide, and how a whole chapter
-comes out the same.
+comes out the same. How to write a style sheet that several agents read the same way, and how to
+test it, is in `docs/typography.md`.
 
 ## 1. Decide from the source, in this order
 
@@ -17,9 +18,9 @@ order and stop at the first that fits.
 | 1 | Not printed type: written by hand, small, beside a character or squeezed in a corner | `hand` | thicker marker-like pen: `hand-bold`; faint thin pen: `hand-thin`; wild, uneven scrawl: `hand-messy`. Mixed case (`"caps": false`). Always typeset, never the image model: it fails at small handwriting |
 | 2 | Large hand-DRAWN lettering that is the point of the balloon (a scream brushed across it) | image model | `"drawn": true` in the balloon tool; never a font |
 | 3 | Lettering on a thing in the scene: sign, label, screen, document, phone | `sign` | a hand-drawn title card that carries the story: image model. A logo or brand mark: left as drawn |
-| 4 | NOT speech, and set in a plainly different typeface from the page's speech: narration, a letter or document, set in mincho (thin horizontals, thick verticals, wedge ends) | `serif` | Speech in a balloon never takes the serif face, however bold or mincho-like its type: it stays in the dialogue family, bolded or italicised |
-| 5 | A caption box or text with no balloon that tells the story (not spoken) | `narration` | if it is mincho, rule 4 wins |
-| 6 | Thought: cloud balloon, bubble tail, a boxed thought, or a line floating beside a silent character | `thought` | bold gothic thoughts stay `thought` in a style of their own (e.g. `inner-voice`), not `heavy` |
+| 4 | NOT speech, and set in a plainly different typeface from the page's speech: narration, a letter or document, set in mincho (thin horizontals, thick verticals, wedge ends) | `serif` | Speech in a balloon never takes the serif face, however bold or mincho-like its type: it stays in the dialogue family, bolded or italicised. (That is manga. A webtoon may be typed in one serif face from the first balloon to the last; then that straight face is its voice, and the English takes a book serif too: go by what the artist does everywhere) |
+| 5 | Text with no balloon: a caption box, or loose lines over the art, whoever says or thinks them | `narration` | if it is mincho, rule 4 wins. A loose line that is somebody's thought stays here, unless the source sets such lines apart from its narration |
+| 6 | Thought inside a balloon of its own: a cloud, or a balloon with a trail of small bubbles | `thought` | bold gothic thoughts stay `thought` in a style of their own (e.g. `inner-voice`), not `heavy`. Many artists print thoughts in a thinner type than speech: that is still `thought`, not rule 4 |
 | 7 | Rounded, soft type (maru gothic), cute or childish speech | `round` | a heavy rounded shout: `round-heavy` |
 | 8 | Even-stroked type (gothic), clearly the HEAVIEST on the page, usually large, in a burst or spiky balloon | `heavy` | a scream. If the source itself is display lettering rather than type: `scream` |
 | 9 | Even-stroked type, clearly bolder or larger than the page's ordinary dialogue | `shout` | raised voice, emphasis. The TYPE decides: ordinary type in a spiky or flash balloon is still `dialogue` (the balloon already says it is loud) |
@@ -41,6 +42,40 @@ One rule outranks the table: **keep to one family.** Loud, bold or emphatic
 speech is the dialogue face bolded or italicised. Reach for a different face only when the
 source lettering is plainly a different design from the rest of the page (handwriting, a
 brush, rounded type, a narration typeface), never because it is merely heavier.
+
+**A cry set loose on the art is as big and as black as the original's.** Korean and Japanese syllables fill their square; Latin
+capitals at the same type size are about two thirds as tall and look thin beside them. So compare the height of the letters
+and the blackness of the whole block, not the number of the type size. First use the room the original used, lines over the drawing
+included; then add `"weight"`; then narrow a little. Where the width gives out, say it in fewer letters.
+The same goes for a line in a balloon that the artist printed bolder than its neighbours, and for handwriting: `letter` measures the strokes of both and
+prints a NOTE with a `"weight"` where the English is clearly thinner. It is a hint. Look at the two at 2x and choose: the next heavier face of the family, the weight, or nothing.
+
+**A webtoon is mostly printed, not lettered.** Many print speech in an ordinary book or screen face, and an English comic face makes
+them look like another series. Look at three things in the original: is it a plain gothic, a serif (myeongjo), a rounded or a
+handwriting face; how heavy are its strokes; how narrow does it run. Then:
+
+| The original's speech | English |
+|---|---|
+| plain gothic, sturdy, a little narrow | Barlow Semi Condensed in the weight of the original: Light, Regular, Medium or SemiBold; louder lines Bold, slanted ones Medium Italic |
+| squarish, technical: game and status windows, sometimes the speech of a sci-fi or martial story | Saira Semi Condensed |
+| serif | Source Serif 4 |
+| soft or handwritten | Comic Neue Regular, Patrick Hand |
+
+Put the face behind the ordinary roles in the series' `styles.json`, with sentence case in the styles (`"caps": false`):
+`"fonts": {"dialogue": "BarlowSemiCondensed-Medium.ttf", "thought": "BarlowSemiCondensed-Medium.ttf", "shout": "BarlowSemiCondensed-Bold.ttf"}`.
+The tools know speech by its role: a style that names a font file or a role of its own invention is not evened, compared or checked as speech.
+
+Set one real balloon in two or three of them beside the original before the sheet is settled; weight is the first thing that looks
+wrong. The weight belongs to the style, not to the balloon: if one speech balloon looks too heavy, compare three others before anything changes.
+A chapter the original prints in one face reads as a mistake when its balloons take turns between two (`mt sizes` names such lines). If none of them fits, an openly licensed face from the web can go into `fonts/` with its licence. The faces a computer brings
+along (Arial, Helvetica, Times) are not a neutral choice: they are what an office letter looks like, they are thinner than most
+comic type, and the next machine may not have them.
+
+**Match what the hand says, not only that it is a hand.** A formal calligraphy brush (upright, swelling strokes,
+careful endings) and a quick marker are both brushes, and they tell the reader different things: a joke set in solemn
+calligraphy loses half of itself in a casual pen. `calligraphy` is the first, `hand-bold` the second. When the series'
+sheet is made, set one real balloon in three or four faces, put them beside the original at the same size, and choose
+by eye: slant, weight, contrast of thick and thin, and how proper or careless it feels.
 
 A line the source set very large that English can only replace at about half the size
 (a tall narrow strip holds one 63 px column, not 63 px words) takes the bold of the same
@@ -84,8 +119,9 @@ name, whether it sat beside the job, one folder up or was given with `--styles`,
 Rules for the sheet, the same as for the glossary:
 
 - Read it before lettering. Use it. Add a style when you meet lettering it does not cover.
-- NEVER change an existing style: other pages are already set in it. If one is wrong, say
-  so in your report.
+- While lettering a page, leave existing styles as they are: other pages are being set in
+  them at this moment. If one is wrong, say so in your report. Whoever runs the chapter
+  corrects the sheet, as `docs/typography.md` section 5 describes.
 - A style's key says what the lettering is (`narration-box`, `crowd-whisper`,
   `phone-screen`, `flashback-speech`), not what it looks like (`bold-italic`).
 - Name styles for the voice: `speech`, `emphatic`, `full-voice`, `bluster`, `inner-voice`,
@@ -101,8 +137,9 @@ Rules for the sheet, the same as for the glossary:
   "speech":        {"when": "ordinary balloon text, even strokes", "font": "dialogue"},
   "raised-voice":  {"when": "bolder or larger than ordinary speech, spiky balloon", "font": "shout"},
   "scream":        {"when": "the heaviest type on the page, burst balloon", "font": "heavy"},
-  "thought":       {"when": "cloud balloon or bubble tail", "font": "thought"},
+  "thought":       {"when": "in a balloon of its own: a cloud, or a trail of small bubbles", "font": "thought"},
   "narration-box": {"when": "caption boxes", "font": "narration"},
+  "narration-loose": {"when": "no balloon and no box, whoever says or thinks it", "font": "narration"},
   "aside":         {"when": "small handwriting beside a character", "font": "hand", "caps": false},
   "aside-on-tone": {"when": "small handwriting over screentone", "font": "hand", "caps": false,
                     "fill": "auto", "stroke": {"width": 2, "color": "auto"}},

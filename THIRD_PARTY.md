@@ -11,6 +11,7 @@ Each family sits in its own folder with its licence file beside it. All are redi
 |---|---|---|---|
 | `anton` | Anton-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `architectsdaughter` | ArchitectsDaughter-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
+| `barlowsemicondensed` | BarlowSemiCondensed-Light.ttf, BarlowSemiCondensed-Regular.ttf, BarlowSemiCondensed-Medium.ttf, BarlowSemiCondensed-MediumItalic.ttf, BarlowSemiCondensed-SemiBold.ttf, BarlowSemiCondensed-Bold.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `bangers` | Bangers-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `bowlbyonesc` | BowlbyOneSC-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `caveatbrush` | CaveatBrush-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
@@ -29,13 +30,16 @@ Each family sits in its own folder with its licence file beside it. All are redi
 | `londrinasolid` | LondrinaSolid-Black.ttf, LondrinaSolid-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `luckiestguy` | LuckiestGuy-Regular.ttf | Apache License 2.0 | `LICENSE.txt` |
 | `mansalva` | Mansalva-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
+| `merienda` | Merienda-Bold.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `patrickhand` | PatrickHand-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `patrickhandsc` | PatrickHandSC-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `permanentmarker` | PermanentMarker-Regular.ttf | Apache License 2.0 | `LICENSE.txt` |
 | `rocksalt` | RockSalt-Regular.ttf | Apache License 2.0 | `LICENSE.txt` |
+| `sairasemicondensed` | SairaSemiCondensed-Medium.ttf, SairaSemiCondensed-SemiBold.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `sedgwickavedisplay` | SedgwickAveDisplay-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `shadowsintolighttwo` | ShadowsIntoLightTwo-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `shipporimincho` | ShipporiMincho-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
+| `sourceserif4` | SourceSerif4-Regular.ttf, SourceSerif4-Semibold.ttf, SourceSerif4-It.ttf, SourceSerif4Variable-Italic.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `sriracha` | Sriracha-Regular.ttf | SIL Open Font License 1.1 | `OFL.txt` |
 | `walterturncoat` | WalterTurncoat-Regular.ttf | Apache License 2.0 | `LICENSE.txt` |
 
