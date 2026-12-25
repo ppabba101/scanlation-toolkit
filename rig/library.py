@@ -29,10 +29,13 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import notes as tn  # noqa: E402  (the translator's notes page)
 REPO = os.path.dirname(HERE)
 ARCHIVES = (".cbz", ".zip", ".cbt", ".tar", ".cb7", ".7z", ".cbr", ".rar")
 IMAGES = (".png", ".jpg", ".jpeg", ".webp")
@@ -257,7 +260,7 @@ def plan(run, q):
         was = (info.get("chapters") or {}).get(ch)
         c = {"chapter": ch, "groups": gs, "sample": st["sample"], "row": row, "key": reviewed(st["sample"], row), "was": was,
              "pages": [{**p, **st["pages"].get(p["id"], blank)} for p in listed if p.get("chapter") == ch],
-             "archive": os.path.join(folder, f"{ch}.{run.cfg['pack']['format']}"), "stamp": max(g.get("ended", 0) for g in gs)}
+             "archive": os.path.join(folder, f"{ch}.{run.cfg['pack']['format']}"), "stamp": max([g.get("ended", 0) for g in gs] + [os.path.getmtime(p) for p in [tn.path(run, ch)] if os.path.exists(p)])}
         if any(g["status"] != "done" for g in gs):
             left = sum(g["status"] != "done" for g in gs)
             c.update(state="unfinished", why=f"{left} of its {len(gs)} group(s) are not done")
@@ -301,9 +304,11 @@ def pack_one(run, c, titles):
             "--count": str(int(cfg["count"])) if int(cfg["count"] or 0) > 0 else ""}
     tool = pack_tool(run)
     new = os.path.join(os.path.dirname(out), f".{ch}.unverified.{cfg['format']}")     # hidden: a reader app must not list it
-    make = [run.python, tool, "make", os.path.join(run.out, ch), "--out", new, "--preset", cfg["preset"], "--format", cfg["format"],
+    stage = tempfile.TemporaryDirectory(prefix="pack-notes-")
+    pages = tn.staged(run, ch, os.path.join(stage.name, ch))         # its pages, and its translator's notes after them
+    make = [run.python, tool, "make", pages, "--out", new, "--preset", cfg["preset"], "--format", cfg["format"],
             "--manga", "--force", "--provenance", prov, "--source-type", SOURCE_TYPE] + [x for k, v in meta.items() if v for x in (k, v)]
-    check = [run.python, tool, "verify", new, "--pages", os.path.join(run.out, ch), "--preset", cfg["preset"]]
+    check = [run.python, tool, "verify", new, "--pages", pages, "--preset", cfg["preset"]]
     try:
         for what, cmd in (("packing", make), ("checking the archive against the finished pages", check)):
             try:
@@ -314,6 +319,7 @@ def pack_one(run, c, titles):
                 return f"{what} failed: " + (r.stderr or r.stdout).strip()[-600:]
         os.replace(new, out)
     finally:
+        stage.cleanup()
         if os.path.exists(new):
             os.remove(new)
     return None

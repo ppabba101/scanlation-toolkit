@@ -5,6 +5,11 @@ and stops by itself. No model watches it.
   run.py init RUN_DIR --pages DIR    make a run folder: run.toml to fill in, an empty glossary, series.md to answer
   run.py run [RUN_DIR] [--lane NAME] work through the queue; safe to stop and start again (state is in queue.json).
                                      --lane: with that [lanes.NAME] agent, stopping by its allowance (see schedule.py)
+  run.py script RUN_DIR [CHAPTER...] write a chapter's English in one piece before its pages are lettered; a run with
+                                     [owner] on does this by itself (chapter.py)
+  run.py book RUN_DIR read CHAPTER   when a chapter is done: it is read as a story, and with --mend what does not hold together
+                                     is set anew. `book RUN_DIR apart` lists what the book says in two ways (book.py)
+  run.py notes RUN_DIR CHAPTER       draw the chapter's page of translator's notes from notes/<chapter>.json (notes.py)
   run.py status [RUN_DIR]            what is done, running, failed; pace; pages flagged for a look
   run.py skim [RUN_DIR]              before a run: one agent per chapter, in order, writes the next chapter's
                                      background note (context/<chapter>.md, given to every group of it); context.py
@@ -13,6 +18,8 @@ and stops by itself. No model watches it.
   run.py cost [RUN_DIR]              tokens each group's agent used, by group, chapter and lane; money only if the
                                      run folder has your own prices.toml (docs/operations.md). e.g. run.py cost runs/my-series
   run.py requeue [RUN_DIR] ID...     put groups back in the queue (a failed group, or one to be done again)
+  run.py revise RUN_DIR CHAPTER...   finished chapters are gone over once more by an owner, as an editor would for a new edition: the
+                                     drawing stays, only words and their places are open. The pages as they were are kept in before/
   touch RUN_DIR/PAUSE                no new group is started; the running ones finish; remove the file to carry on
 
 A chapter is a folder that holds page images directly; pages are taken in file-name order and cut into groups of
@@ -31,6 +38,7 @@ from __future__ import annotations
 
 import fcntl
 import fnmatch
+import glob
 import hashlib
 import json
 import os
@@ -41,19 +49,24 @@ import signal
 import subprocess
 import sys
 import time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "manga-localize", "tools"))
+import findpython  # noqa: E402
+findpython.need(("tomllib", *findpython.NEEDED))
 import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 IMAGES = (".png", ".jpg", ".jpeg", ".webp")
 sys.path.insert(0, HERE)
+import gate  # noqa: E402  (rig/gate.py: the look at finished pages before they count as done)
 import ledger  # noqa: E402  (rig/ledger.py: what the agents' own output says they used)
 import watch  # noqa: E402  (rig/watch.py: when an agent last wrote anything; the heartbeat)
+import owner  # noqa: E402  (rig/owner.py: one agent owns its pages)
 import statuspage  # noqa: E402  (rig/statuspage.py: status.json and status.html)
 GLOSSARY_KEYS = ("characters", "terms", "signs", "effects")
 DEFAULTS = {
     "pages": {"dir": "", "only": [], "rights_confirmed": False},
-    "run": {"group_pages": 4, "workers": 2, "max_minutes": 150, "min_free_gb": 6.0, "keep_for_review": True,
+    "run": {"group_pages": 4, "workers": 2, "max_minutes": 150, "min_free_gb": 6.0, "max_swap_gb": 0, "max_agents": 0, "keep_for_review": True,
             "poll_seconds": 30, "python": "", "max_paid_calls": 0, "translation_check": 0},
     "agent": {"command": "", "name": ""},
     "series": {"mode": "full", "glossary": "glossary.json", "styles": "styles.json", "notes": "series.md", "brief": "",
@@ -70,6 +83,7 @@ DEFAULTS = {
 # Run operations (docs/operations.md). Kept apart from the table above so each setting is added in one place.
 DEFAULTS["run"].update(max_usd=0.0, idle_minutes=0.0, idle_stop=False)
 DEFAULTS["notify"].update(heartbeat="", digest_hours=0.0)
+DEFAULTS["owner"] = dict(owner.DEFAULTS)
 LANE = {"agent": "", "name": "", "usage": "", "rate": 5.0, "workers": 0, "max_window_hours": 16.0, "stop_at": 0.0}
 MODES = {
     "full": ("FULL MODE: every balloon, caption, loose line, aside and story-carrying sign is translated and lettered, AND "
@@ -79,6 +93,11 @@ MODES = {
     "dialogue": ("DIALOGUE MODE: every balloon, caption, loose line, aside and story-carrying sign is translated and "
                  "lettered. Drawn sound effects are left exactly as drawn. Finished quality; do not cut steps to be fast.",
                  "agent-brief-bubbles.md"),
+    "notes": ("NOTES MODE: every balloon, caption, loose line, aside and story-carrying sign is translated and lettered. Drawn sound "
+              "effects stay exactly as drawn, and each gets a small English word beside it: a region with `\"mode\": \"gloss\"`, "
+              "`\"beside\"` a close box round the drawn effect and `\"why\": \"series keeps effects\"`; all of them in one plain "
+              "look on every page. `./mt glosscheck final.png --out work/glosscheck.json` says what is missing. Finished quality.",
+              "agent-brief-bubbles.md"),
 }
 TEMPLATE = '''# One run of the chapter runner. Paths are relative to this folder unless they start with / or ~.
 
@@ -89,10 +108,13 @@ rights_confirmed = false   # set to true to confirm you have the right to work o
                            # start without it, and every agent is told that you, not it, answer for that
 
 [run]
-group_pages = 4            # pages one agent does in one job
-workers = 2                # agents at a time
+group_pages = 4            # about how many pages one agent does in one job, cut evenly; 6 was quicker and as good with [owner] on
+workers = 2                # groups at a time
+max_agents = 0             # above 0: no more agents than this at a time, with the readers, menders and script writers that
+                           # [owner] starts beside the groups; the others wait their turn
 max_minutes = 150          # a group still running after this is stopped and filed as failed
 min_free_gb = 6            # no new group is started with less free disk than this
+max_swap_gb = 0            # above 0: while more than this is swapped out, wait for a running group to end before starting another
 keep_for_review = true     # keep each page's source, cleaned plate and raw image replies so a reviewer's fix is free
 max_paid_calls = 0         # stop starting groups once this run's agents have made this many image-model and
                            # reader calls (they cost money); 0 = no cap. Agent tokens are not counted here.
@@ -100,8 +122,8 @@ translation_check = 0      # 0 = off. N = on every Nth page of a chapter (1 = ev
                            # from another family than the page agent, is asked whether the English says what the
                            # Japanese says: one paid reader call a page, findings go to the reviewer. See docs/review.md
 max_usd = 0                # stop starting groups once this run's agents have used this much money in tokens, by
-                           # the prices YOU put in prices.toml in this folder; 0 = no cap, and with no price file
-                           # it is not enforced. `run.py cost` shows the tokens either way. See docs/operations.md
+                           # the prices YOU put in prices.toml in this folder or, without one, as the agent's own tool reports it
+                           # (Claude Code does, at list price); 0 = no cap. With neither it is not enforced. `run.py cost` shows the tokens either way. See docs/operations.md
 idle_minutes = 0           # report a group whose agent has written nothing (no line of output, no file changed in
                            # its folder) for this long; 0 = off. Read docs/operations.md before choosing a figure
 idle_stop = false          # true = also stop such a group and file it as failed, instead of only reporting it
@@ -109,14 +131,35 @@ idle_stop = false          # true = also stop such a group and file it as failed
 [agent]
 # Started in the group folder, where brief.txt is the whole task. Any agent CLI that takes a prompt and can run
 # shell commands works. See rig/agent-commands.md for tested lines.
-command = \'\'\'codex exec --skip-git-repo-check -C "$PWD" "$(cat brief.txt)"\'\'\'
+command = \'\'\'codex exec --web-search live --skip-git-repo-check -C "$PWD" "$(cat brief.txt)"\'\'\'
 name = "codex"
 
 [series]
-mode = "full"              # "full" = dialogue and sound effects; "dialogue" = sound effects left as drawn
+mode = "full"              # "full" = dialogue and sound effects; "dialogue" = sound effects left as drawn; "notes" = effects
+                           # stay as drawn and a small English word stands beside each (far quicker, no image model)
 glossary = "glossary.json" # names, terms, signs and effects every agent must follow; grows from agents' proposals
 styles = "styles.json"     # optional style sheet shared by every group; left out if the file does not exist
 notes = "series.md"        # optional: rules particular to this series, added to every brief
+
+[owner]
+on = true                  # one agent owns its pages from reading to finished page, and a reader who did not make them
+                           # looks at them before they count as done; what that reader names goes back to be mended.
+                           # false = the long step-by-step brief and no such look. docs/one-owner.md has the comparison
+chapter_script = true      # write each chapter's English in one piece before its pages are lettered, so that what comes
+                           # back comes back in the same words and nothing gives the ending away. Three agent jobs a chapter
+end_read = true            # when all pages of a chapter are done it is read as a story, by two agents who do not know it and one
+                           # who does; what misleads a reader is set anew, after a look at the drawing (run.py book RUN read)
+notes_page = true          # the same read may write translator's notes: one plain page after the chapter, only for what no wording can
+                           # carry over (wordplay the story leans on, a reference everybody there knows), and a small line in the
+                           # margin where a scene cannot be followed without it. Most chapters get neither
+script_command = ""        # who writes it (the best translator you have); empty = the [agent] command
+reader_command = ""        # who looks at finished pages; empty = the [agent] command. A lower effort may do
+novice_command = ""        # `run.py book RUN read`: who reads a finished chapter for the first time, knowing nothing. A small model does
+editor_command = ""        # and who judges what they believed: the best you have. Empty = the [agent] command, for both
+mend_command = ""          # who mends what the reader named; empty = the [agent] command
+rounds = 4                 # how often pages may go back; most groups need one or two
+direction = "rtl"          # "ltr" for a comic that is read from left to right (manhwa)
+language = "Japanese"      # what the pages are written in: "Korean", "Chinese". The prompts then say so; their examples stay Japanese
 
 [context]
 max_words = 150            # context/<chapter>.md, when you or `run.py skim` wrote one, is given to every group of
@@ -135,7 +178,7 @@ command = ""               # optional: run every few minutes; a non-zero exit st
 # Optional: one [lanes.NAME] per subscription or budget, for rig/schedule.py, which starts a run by itself when a
 # weekly allowance is about to reset with some of it unspent. See docs/scheduling.md.
 # [lanes.codex]
-# agent = \'\'\'codex exec --skip-git-repo-check -C "$PWD" "$(cat brief.txt)"\'\'\'
+# agent = \'\'\'codex exec --web-search live --skip-git-repo-check -C "$PWD" "$(cat brief.txt)"\'\'\'
 # usage = "python3 /path/to/rig/extras/codex_allowance.py json"   # prints {{"used_pct": 41.0, "resets_at": 1765500000}}
 # rate = 8.8               # points of the weekly allowance this run spends an hour (measure it once: last-run.txt)
 # workers = 8
@@ -159,6 +202,13 @@ heartbeat = ""             # optional: a URL fetched, or a command run, on every
                            # asleep). A URL is fetched as given; nothing about the run is sent with it
 digest_hours = 0           # optional: every this many hours, one line of progress through the command above
 '''
+
+
+def even(pages, n):
+    """Sizes of a chapter's groups, about n pages each and as even as can be: a last group of one page costs an agent's whole start-up."""
+    m = max(1, round(pages / n))
+    m += pages > 1.25 * n * m                                       # 15 pages at 12 a group are one group, 17 are two
+    return [pages // m + (k < pages % m) for k in range(m)] if n > 1 else [1] * pages
 
 
 def nat(s):
@@ -238,6 +288,7 @@ class Run:
             self.lanes[name] = {**LANE, **v}
         if unknown:
             sys.exit("run.toml has settings this runner does not know: " + ", ".join(unknown))
+        owner.speak(self.cfg, self.root)
         if int(self.cfg["run"]["group_pages"]) < 1 or int(self.cfg["run"]["workers"]) < 1:
             sys.exit("[run] group_pages and workers must be at least 1")
         if not isinstance(self.cfg["run"]["translation_check"], int) or self.cfg["run"]["translation_check"] < 0:
@@ -279,6 +330,20 @@ class Run:
         s = os.statvfs(self.root)
         return s.f_bavail * s.f_frsize / 1e9
 
+    @staticmethod
+    def swap_gb():
+        """Memory written out to disk, in GB; 0 where it can't be read. Too many agents show here first: the processor still looks busy
+        and well while every one of them waits for the disk."""
+        try:
+            if sys.platform == "darwin":
+                t = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, timeout=10).stdout
+                return float(re.search(r"used = ([\d.]+)M", t)[1]) / 1024
+            with open("/proc/meminfo") as f:
+                m = {k: float(v.split()[0]) for k, v in (x.split(":", 1) for x in f)}
+            return (m["SwapTotal"] - m["SwapFree"]) / 1024 ** 2
+        except (OSError, TypeError, KeyError, ValueError, IndexError, subprocess.SubprocessError):
+            return 0.0
+
     def gdir(self, g):
         return os.path.join(self.root, "groups", g["id"])
 
@@ -319,10 +384,12 @@ class Run:
             stems = [os.path.splitext(os.path.basename(p))[0] for p in pages]
             if len(set(stems)) != len(stems):
                 sys.exit(f"chapter {name}: two pages share a name apart from the extension")
-            for i in range(0, len(pages), n):
-                part = pages[i:i + n]
-                q.append({"id": f"{name}-{i // n + 1:02d}", "chapter": name, "first": i + 1, "last": i + len(part), "total": len(pages),
-                          "pages": part, "folders": [f"p{i + k + 1:03d}" for k in range(len(part))], "status": "todo"})
+            i = 0
+            for k, size in enumerate(even(len(pages), n)):
+                part = pages[i:i + size]
+                q.append({"id": f"{name}-{k + 1:02d}", "chapter": name, "first": i + 1, "last": i + len(part), "total": len(pages),
+                          "pages": part, "folders": [f"p{i + j + 1:03d}" for j in range(len(part))], "status": "todo"})
+                i += size
         if not q:
             sys.exit("no page images found under " + self.path(self.cfg["pages"]["dir"]))
         return q
@@ -333,6 +400,21 @@ class Run:
             q = self.build()
             dump(q, self.queue_path)
         return q
+
+    def follow_only(self, q):
+        """The queue is cut once, but the person goes on: a chapter added to the pages folder or to [pages] only joins it, and one
+        taken out of `only` before any of it was started leaves it. Chapters that were begun are never touched."""
+        if not os.path.isdir(self.path(self.cfg["pages"]["dir"])) or not (now := self.chapters()):
+            return
+        names, have = {c[0] for c in now}, {g["chapter"] for g in q}
+        gone = {c for c in have - names if all(g["status"] == "todo" for g in q if g["chapter"] == c)}
+        new = [g for g in self.build() if g["chapter"] not in have] if names - have else []
+        if gone or new:
+            q[:] = [g for g in q if g["chapter"] not in gone] + new
+            dump(q, self.queue_path)
+            for word, cs in (("joined the queue", sorted(names - have, key=nat)), ("left the queue, not begun and no longer in [pages] only", sorted(gone, key=nat))):
+                if cs:
+                    self.say(", ".join(cs), word)
 
     # ---- one group
     def brief(self, g, folders):
@@ -350,6 +432,8 @@ class Run:
             sys.exit(f'[series] mode must be one of {", ".join(MODES)}')
         mode, body = MODES[s["mode"]]
         body = self.path(s["brief"]) if s["brief"] else os.path.join(self.skill, "prompts", body)
+        if self.cfg["owner"]["on"] and not s["brief"]:
+            return owner.brief(self, g, folders)
         import context
         notes = ""
         if s["notes"] and os.path.exists(self.path(s["notes"])):
@@ -374,26 +458,49 @@ class Run:
         odd = (" NOT EVERY PAGE IS THAT SIZE: " + "; ".join(odd) + ". A wide page may be a double-page spread: letter it as one image.") if odd else ""
         return head.replace("@@SERIES@@", notes).replace("@@ODD@@", odd) + body
 
-    def stage(self, g):
+    @staticmethod
+    def page_file(src, dst):
+        """A page as a group gets it."""
+        if src.lower().endswith(".png"):
+            shutil.copy2(src, dst)
+        else:
+            from PIL import Image, ImageOps
+            with Image.open(src) as im:
+                ImageOps.exif_transpose(im).convert("RGB").save(dst)    # a scan saved turned, with the turn only in its metadata
+
+    @staticmethod
+    def strip(g):
+        """Whether the chapter is a long strip cut into pieces, by all its pictures: a group of two may be alike by chance."""
         from PIL import Image
+        there, sizes = os.path.dirname(os.path.abspath(g["pages"][0])), []
+        for f in sorted(set(os.path.abspath(p) for p in g["pages"]) | {os.path.join(there, n) for n in os.listdir(there)}):
+            if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+                try:
+                    with Image.open(f) as im:
+                        sizes.append(im.size)
+                except OSError:
+                    continue
+        return bool(sizes) and owner.is_strip(sizes)
+
+    def stage(self, g):
         gd, folders = self.gdir(g), []
+        strip = self.strip(g)
         for src, name in zip(g["pages"], g["folders"]):
             d = os.path.join(gd, name)
             for sub in ("masks", "model", "work", "views", "prompts"):
                 os.makedirs(os.path.join(d, sub), exist_ok=True)
             dst = os.path.join(d, "source.png")
-            if src.lower().endswith(".png"):
-                shutil.copy2(src, dst)
-            else:
-                from PIL import ImageOps
-                with Image.open(src) as im:
-                    ImageOps.exif_transpose(im).convert("RGB").save(dst)    # a scan saved turned, with the turn only in its metadata
+            self.page_file(src, dst)
             launcher = os.path.join(d, "mt")
             with open(launcher, "w") as f:
-                f.write("#!/bin/sh\nexport MT_USAGE_LOG=" + shlex.quote(os.path.join(gd, "image-calls.jsonl")) + self.budget_exports(g) + "\nexec "
+                f.write("#!/bin/sh\nexport MT_DIRECTION=" + shlex.quote(self.cfg["owner"]["direction"]) + " MT_LANGUAGE=" + shlex.quote(self.cfg["owner"]["language"]) + f" MT_STRIP={int(strip)}" + (" MT_SERIES_STYLES=" + shlex.quote(self.path(self.cfg["series"]["styles"])) if self.cfg["series"]["styles"] else "")
+                        + " MT_EARLIER=" + shlex.quote(os.path.join(gd, "earlier.json")) + " MT_USAGE_LOG=" + shlex.quote(os.path.join(gd, "image-calls.jsonl")) + self.budget_exports(g) + "\nexec "
                         + shlex.quote(self.python) + " " + shlex.quote(os.path.join(self.skill, "tools", "mt.py")) + ' "$@"\n')
             os.chmod(launcher, 0o755)
             folders.append(d)
+        if g.get("revise") and not self.lay_open(g, g["folders"]):
+            g.pop("revise")                                         # taken away since `revise` looked: made anew then, and said
+            self.say(g["id"], "its cleaned pictures are gone, so its pages are made anew")
         s = self.cfg["series"]
         gl = self.path(s["glossary"])
         if os.path.exists(gl):
@@ -402,9 +509,16 @@ class Run:
             dump({k: [] for k in GLOSSARY_KEYS}, os.path.join(gd, "glossary.json"))
         if s["styles"] and os.path.exists(self.path(s["styles"])):
             shutil.copy2(self.path(s["styles"]), os.path.join(gd, "styles.json"))
-        for old in ("proposals.json", "image-calls.jsonl", "chapter-title.txt"):   # an earlier attempt's, when a group is run again
+        for old in ("proposals.json", "image-calls.jsonl", "chapter-title.txt", "changes.json"):   # an earlier attempt's, when a group is run again
             if os.path.exists(os.path.join(gd, old)):
                 os.remove(os.path.join(gd, old))
+        for old in os.listdir(gd):
+            if re.match(r"(gate|eyes|centring|names|owner-brief|chapter-script|script|report|agent-mend)[\w-]*\.(json|txt|png|log|sh)$", old):
+                os.remove(os.path.join(gd, old))
+        for old in glob.glob(os.path.join(self.root, "eyes", g["id"] + "-*")):
+            shutil.rmtree(old, ignore_errors=True)
+        if self.cfg["owner"]["on"]:
+            owner.lay_out(self, g)
         with open(os.path.join(gd, "brief.txt"), "w") as f:
             f.write(self.brief(g, folders))
         return gd
@@ -422,7 +536,10 @@ class Run:
                 pass
         with open(os.path.join(gd, "agent.sh"), "w") as f:
             f.write(cmd + "\n")
-        p = subprocess.Popen(["sh", "-c", 'sh agent.sh </dev/null > agent.log 2>&1; echo "exit $?" >> agent.log; date +%s > run.end'],
+        look = ""
+        if self.cfg["owner"]["on"]:                                 # the pages are looked at, and mended, before the group counts as ended
+            look = " ".join(map(shlex.quote, [self.python, os.path.join(HERE, "gate.py"), self.root, g["id"]])) + " </dev/null > gate.log 2>&1; "
+        p = subprocess.Popen(["sh", "-c", shlex.join(owner.shell("agent.sh")) + ' </dev/null > agent.log 2>&1; echo "exit $?" >> agent.log; ' + look + 'date +%s > run.end'],
                              cwd=gd, env=dict(os.environ, RIG_RUN=self.root, RIG_GROUP=gd, RIG_PYTHON=self.python), stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         with open(os.path.join(gd, "agent.pid"), "w") as f:
@@ -498,10 +615,12 @@ class Run:
                 # lies on the Japanese, leaves its panel, or sits on art (over the 2% of line or tone that `letter`
                 # itself calls OVER ART).
                 said = f"left as drawn with an English gloss beside it: {r.get('why') or 'no reason given'}"
-                ink = num(r.get("ink_under"))
+                ink, notes = num(r.get("ink_under")), self.cfg["series"]["mode"] == "notes"      # in "notes" a word beside every effect, on the art, is what was asked for
                 worse = ((["it lies on the Japanese it glosses"] if r.get("over_japanese") is True else [])
                          + (["it crosses out of its panel"] if r.get("out_of_panel") is True else [])
-                         + ([f"{ink:.0%} of the ground under it is line or tone (OVER ART)"] if ink is not None and ink > 0.02 else []))
+                         + ([f"{ink:.0%} of the ground under it is line or tone (OVER ART)"] if ink is not None and ink > (0.25 if notes else 0.02) else []))
+                if notes and not worse:
+                    continue
                 flags.append({"kind": "placement" if worse else "japanese-left", "by": "letter", "region": r.get("id"), "gloss": True,
                               "say": ("LOOK AT THIS GLOSS: " + ", ".join(worse) + "; " + said) if worse else said})
             size, glyph, wh = num(r.get("size")), num(r.get("src_glyph")), r.get("shape_wh")
@@ -537,7 +656,7 @@ class Run:
         typesetter reads the source again for any line that is set like its source lettering."""
         keep_all = bool(self.cfg["run"]["keep_for_review"])
         underlay = (load(os.path.join(d, "final.png.letter.json"), {}) or {}).get("image") if keep_all else None
-        underlay = os.path.realpath(underlay) if underlay else None
+        underlay = os.path.realpath(os.path.join(d, underlay)) if underlay else None      # (an absolute path stays as it is)
         job = load(os.path.join(d, "job.json"), {}) if keep_all else {}
         source = (job.get("source") if isinstance(job, dict) and isinstance(job.get("source"), str) else "") or "source.png"
         kept = {underlay, os.path.realpath(os.path.join(d, source))} if keep_all else set()   # (join leaves an absolute path as it is)
@@ -556,13 +675,15 @@ class Run:
             if os.path.exists(f) and os.path.realpath(f) not in kept:
                 os.remove(f)
 
-    def finish(self, g):
+    def file_pages(self, g, only=None):
+        """A group's finished pages (or only some of them) go to out/ and on the review tool's list. Returns (missing, flagged)."""
         gd = self.gdir(g)
-        self.alive(g)                                               # collect the ended agent process
         dest = os.path.join(self.out, g["chapter"])
         os.makedirs(dest, exist_ok=True)
         missing, flagged, entries = [], {}, []
         for src, name in zip(g["pages"], g["folders"]):
+            if only is not None and name not in only:
+                continue
             stem, d = os.path.splitext(os.path.basename(src))[0], os.path.join(gd, name)
             final, filed = os.path.join(d, "final.png"), os.path.join(dest, stem + ".png")
             if os.path.exists(final):
@@ -570,13 +691,52 @@ class Run:
             elif not (os.path.exists(filed) and os.path.getmtime(filed) >= g.get("started", 0)):
                 missing.append(stem)                                # (a page filed by this attempt's own interrupted finish is not
                 continue                                            # missing; one left in out/ by an earlier attempt is)
-            flags = self.page_flags(d)
+            flags = self.page_flags(d) + (gate.flags(gd, name) if self.cfg["owner"]["on"] else [])
             if flags:
                 flagged[stem] = flags
             self.keep(d)
             entries.append({"id": f"{g['chapter']}/{stem}", "chapter": g["chapter"], "stem": stem, "group": g["id"],
                             "dir": os.path.relpath(d, self.root), "final": os.path.relpath(filed, self.root), "source": src,
                             "sha256": sha256(filed), "flags": flags})
+        if entries:
+            mp = os.path.join(self.root, "review", "pages.json")
+            with locked(os.path.join(self.root, "review", "pages.lock")):
+                pages = {p["id"]: p for p in load(mp, [])}
+                pages.update({e["id"]: e for e in entries})
+                dump(sorted(pages.values(), key=lambda p: (nat(p["chapter"]), nat(p["stem"]))), mp)
+        return missing, flagged
+
+    def lay_open(self, g, only):
+        """Put back what keep() took out of a finished group's page folders, so that these pages can be mended. False when the cleaned pictures are gone too."""
+        gd = self.gdir(g)
+        looked = load(os.path.join(gd, "eyes.json"), {}) or {}
+        for src, name in zip(g["pages"], g["folders"]):
+            d = os.path.join(gd, name)
+            if name not in only:
+                continue
+            under = (load(os.path.join(d, "final.png.letter.json"), {}) or {}).get("image")
+            under = os.path.join(d, under) if under else None
+            typeset = any(str(r.get("text") or "").strip() and not r.get("skip") for r in (load(os.path.join(d, "job.json"), {}) or {}).get("regions") or [])
+            filed = os.path.join(self.out, g["chapter"], os.path.splitext(os.path.basename(src))[0] + ".png")
+            if not os.path.exists(filed) or not under and typeset:   # (a page with no typeset line has no letter report, and nothing under its letters to lose)
+                return False
+            if not os.path.exists(os.path.join(d, "source.png")):
+                self.page_file(src, os.path.join(d, "source.png"))
+            if under and not os.path.exists(under):
+                return False
+            final = os.path.join(d, "final.png")
+            if not os.path.exists(final):
+                copy_whole(filed, final)
+                at = (looked.get(name) or {}).get("at")
+                if at:                                              # it is the page the reader saw: nobody is to be paid for looking at it again
+                    os.utime(final, (at - 1, at - 1))
+                shutil.copy2(final, os.path.join(d, "work", "as-read.png"))
+        return True
+
+    def finish(self, g):
+        gd = self.gdir(g)
+        self.alive(g)                                               # collect the ended agent process
+        missing, flagged = self.file_pages(g)
         new = self.merge_glossary(gd, g["id"])
         self.merge_styles(gd)
         end = os.path.join(gd, "run.end")
@@ -595,16 +755,17 @@ class Run:
                 g["title"] = title
         except OSError:
             pass
+        if g.get("revise"):
+            g["changed"] = len(load(os.path.join(gd, "changes.json"), []) or [])
         g["paid_calls"] = count_lines(os.path.join(gd, "image-calls.jsonl"))
-        g["usage"] = ledger.read_group(gd)                          # tokens, from whatever the agent's tool wrote; "unknown" if nothing
+        g["usage"] = ledger.read_all(gd)                          # tokens, from whatever the agent's tool wrote; "unknown" if nothing
         g.pop("idle_minutes", None)
+        if self.cfg["owner"]["on"]:
+            G = load(os.path.join(gd, "gate.json"), {}) or {}
+            g["gate"] = {"clean": bool(G.get("clean")), "rounds": G.get("rounds", 0), "left": sum(map(len, (G.get("left") or {}).values()))}
         g.update(status="failed" if missing else "done", missing=missing, new_glossary=new, flags=flagged)
-        if entries:
-            mp = os.path.join(self.root, "review", "pages.json")
-            with locked(os.path.join(self.root, "review", "pages.lock")):
-                pages = {p["id"]: p for p in load(mp, [])}
-                pages.update({e["id"]: e for e in entries})
-                dump(sorted(pages.values(), key=lambda p: (nat(p["chapter"]), nat(p["stem"]))), mp)
+        if self.cfg["owner"]["on"] and self.cfg["owner"]["end_read"] and self.cfg["run"]["keep_for_review"]:
+            os.makedirs(os.path.join(self.root, "endread", g["chapter"]), exist_ok=True)      # asks for the chapter's last read, and still does after a restart
         if flagged:
             self.say(g["id"], "TO LOOK AT:", "; ".join(f"{s} ({', '.join(sorted({x['kind'] for x in fl}))})" for s, fl in flagged.items()))
         self.say(g["id"], g["status"], f"{(g['ended'] - g['started']) / 60:.0f} min", ("missing " + ",".join(missing)) if missing else "",
@@ -817,11 +978,12 @@ class Run:
             os.makedirs(old, exist_ok=True)
             os.replace(gd, os.path.join(old, f"{g['id']}.{time.strftime('%Y%m%d-%H%M%S')}"))
         g["status"] = "todo"
-        for k in ("started", "ended", "missing", "why", "flags", "new_glossary", "paid_calls", "title"):
+        for k in ("started", "ended", "missing", "why", "flags", "new_glossary", "paid_calls", "title", "revise"):
             g.pop(k, None)
 
     def _run(self, max_passes=None):
         q = self.queue()
+        self.follow_only(q)
         r = self.cfg["restore"]
         dump({k: v for k, v in r.items()}, os.path.join(self.root, "mt-restore.json"))   # page tools read it; agents cannot override it
         for g in q:                                                 # after a restart: an agent that died with the driver goes back in the queue
@@ -877,6 +1039,7 @@ class Run:
                         self.say(g["id"], quiet)
                 running = [g for g in q if g["status"] == "running"]
                 todo = [g for g in q if g["status"] == "todo"]
+                able = self.scripted(todo)
                 if os.path.exists(pause):
                     why = "PAUSE file"
                 elif self.free_gb() < float(self.cfg["run"]["min_free_gb"]):
@@ -892,6 +1055,10 @@ class Run:
                 hold = None
                 if not why:
                     why, hold = self.lane_stop()
+                most = float(self.cfg["run"]["max_swap_gb"])
+                tight = bool(most) and not why and not hold and self.swap_gb() > most
+                if tight and running:                               # never with nothing running: a system can keep old swap for days
+                    hold = "memory: more than %g GB swapped out" % most
                 if why != why_was:
                     self.say("no new groups:" if why else "starting groups again", why or "")
                     why_was = why
@@ -899,14 +1066,15 @@ class Run:
                     self.say("holding:" if hold else "hold over", hold or "")
                     hold_was = hold
                 if not why and not hold:
-                    for g in todo[:max(0, workers - len(running))]:
+                    for g in able[:1 if tight else max(0, workers - len(running))]:
                         self.launch(g)
                         dump(q, self.queue_path)                    # at once: a runner that dies now must not start it twice
                         self.say(g["id"], "started", f"({len(g['pages'])} pages)")
                 dump(q, self.queue_path)
                 self.pack(q)
                 self.write_status(q, why, hold)
-                if why and not any(g["status"] == "running" for g in q):
+                reading = self.last_reads(q, not why or why == "queue empty")
+                if why and not reading and not any(g["status"] == "running" for g in q):
                     self.summary(q, t0, why)
                     break
             except Exception as e:  # noqa: BLE001
@@ -914,6 +1082,42 @@ class Run:
             if max_passes and passes >= max_passes:
                 break
             time.sleep(float(self.cfg["run"]["poll_seconds"]))
+
+    def last_reads(self, q, start):
+        """Chapters that were finished in a run with `end_read` on are read as a story, one after the other, beside the agents. True while there is something to wait for."""
+        r = self.__dict__.get("_reader")
+        if r is not None and r.poll() is None:
+            return True
+        tried = self.__dict__.setdefault("_read_tries", {})
+        base = os.path.join(self.root, "endread")
+        for c in sorted(os.listdir(base), key=nat) if start and self.cfg["owner"]["end_read"] and os.path.isdir(base) else ():
+            if os.path.exists(os.path.join(base, c, "mending.json")) or tried.get(c, 0) >= 2 or any(g["status"] != "done" for g in q if g["chapter"] == c):
+                continue
+            if tried.get(c):
+                self.say(f"endread: {c} once more; the first try broke off (endread.log)")
+            tried[c] = tried.get(c, 0) + 1
+            with open(os.path.join(self.root, "endread.log"), "a") as log:
+                self._reader = subprocess.Popen([self.python, os.path.join(HERE, "run.py"), "book", self.root, "read", c, "--mend"], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            return True
+        return False
+
+    def scripted(self, todo):
+        """The groups that may start: those whose chapter has its script. Where one is missing, the writer is started beside the agents."""
+        o = self.cfg["owner"]
+        if not (o["on"] and o["chapter_script"] and todo):
+            return todo
+        import chapter
+        able = [g for g in todo if chapter.ready(self, g["chapter"])]
+        w = self.__dict__.get("_writer")
+        if len(able) < len(todo) and (w is None or w.poll() is not None):
+            ahead = {g["chapter"] for g in able}
+            need = list(dict.fromkeys(g["chapter"] for g in todo if g not in able))
+            if len(ahead) < 3:                                      # three chapters ahead is enough: what is learnt from finished ones still reaches the later ones
+                with open(os.path.join(self.root, "script.log"), "a") as log:
+                    self._writer = subprocess.Popen([self.python, os.path.join(HERE, "run.py"), "script", self.root, need[0]], stdin=subprocess.DEVNULL,
+                                                    stdout=log, stderr=log)
+                self.say("script: writing the English of", need[0])
+        return able
 
     def summary(self, q, t0, why):
         mine = [g for g in q if g.get("ended", 0) >= t0 and g["status"] in ("done", "failed")]
@@ -924,6 +1128,7 @@ class Run:
                  f"paid image and reader calls: {self.paid_calls(q, t0)}",
                  f"left in the queue: {sum(len(g['pages']) for g in q if g['status'] == 'todo')} pages in {sum(g['status'] == 'todo' for g in q)} groups"]
         lines += self.token_lines(mine)
+        self.over_budget(q, t0)                                     # a short run may end before the cap was ever looked at with figures: say now if it could not be applied
         with open(os.path.join(self.root, "last-run.txt"), "w") as f:
             f.write("\n".join(lines) + "\n")
         with open(os.path.join(self.root, "runs.log"), "a") as f:
@@ -941,7 +1146,7 @@ class Run:
                 self.say("the status page could not be written (the run carries on):", repr(e)[:200])
 
     def status(self, forms=()):
-        q = self.queue()
+        q = load(self.queue_path, None) or self.build()             # only looked at: the queue is cut when the run first starts
         if forms:
             snap = statuspage.snapshot(self, q, live=bool(self.other_runner()))
             if "--html" in forms:
@@ -985,10 +1190,21 @@ class Run:
         """A group's token usage: read now while it runs (or for a group filed before the ledger existed), else as filed."""
         if g["status"] != "running" and isinstance(g.get("usage"), dict):
             return g["usage"]
-        return ledger.read_group(self.gdir(g))
+        return ledger.read_all(self.gdir(g))
+
+    def scripts(self, since=0):
+        """[(chapter, usage, which)] of the scripts written before the pages and the reads after them, from `since` on."""
+        import book
+        import chapter
+        out = []
+        for of, name, which in ((chapter, "script", "its script"), (book, "endread", "its last read")):
+            base = os.path.join(self.root, name)
+            names = [c for c in sorted(os.listdir(base), key=nat) if os.path.getmtime(os.path.join(base, c)) >= since] if os.path.isdir(base) else []
+            out += [(c, u, which) for c in names if (u := of.usage(self, c)).get("models")]
+        return out
 
     def over_budget(self, q, t0):
-        """Why no group may start: [run] max_usd is set and this run's agents have reached it by the operator's prices."""
+        """Why no group may start: [run] max_usd is set and this run's agents have reached it, by the operator's prices or by what their own tool says."""
         cap = float(self.cfg["run"]["max_usd"])
         if not cap:
             return None
@@ -996,14 +1212,14 @@ class Run:
             prices = ledger.load_prices(self.root)
         except ValueError as e:
             return f"[run] max_usd cannot be checked: {e}"
-        if not prices:
-            if not self._said.get("no prices"):
-                self._said["no prices"] = True
-                self.say("[run] max_usd is set but the run folder has no prices.toml: it is not enforced")
-            return None
         mine = [g for g in q if g["status"] == "running" or (g["status"] in ("done", "failed") and g.get("ended", 0) >= t0)]
-        spent = sum(ledger.money(self.tokens_of(g), prices, g.get("agent") or "")[0] or 0.0 for g in mine)
-        return f"[run] max_usd reached (${spent:,.2f} of agent tokens this run, by prices.toml)" if spent >= cap else None
+        used = [(self.tokens_of(g), g.get("agent") or "") for g in mine] + [(u, "") for _, u, _ in self.scripts(t0)]
+        paid = [ledger.money(u, prices, who)[0] for u, who in used]
+        if not prices and any((u or {}).get("models") and x is None for (u, _), x in zip(used, paid)) and not self._said.get("no prices"):
+            self._said["no prices"] = True
+            self.say("[run] max_usd is set but the run folder has no prices.toml, and the agent's tool does not say what it cost: it is not enforced for those agents")
+        spent = sum(x or 0.0 for x in paid)
+        return f"[run] max_usd reached (${spent:,.2f} used by the agents this run, {'by prices.toml' if prices else 'as the agents reported it'})" if spent >= cap else None
 
     def token_lines(self, groups):
         """A line for the end-of-run summary: tokens, and money when the operator gave prices."""
@@ -1015,9 +1231,9 @@ class Run:
             prices = ledger.load_prices(self.root)
         except ValueError:
             prices = None
-        if prices:
-            usd = [ledger.money(self.tokens_of(g), prices, g.get("agent") or "")[0] for g in groups]
-            line += f"; ${sum(x for x in usd if x is not None):,.2f} by prices.toml"
+        usd = [x for x in (ledger.money(self.tokens_of(g), prices, g.get("agent") or "")[0] for g in groups) if x is not None]
+        if usd:
+            line += f"; ${sum(usd):,.2f} {'by prices.toml' if prices else 'as the agents reported it'}"
         return [line]
 
     # ---- run operations: what the launcher tells the agent (mtlib/runline.py prints it after every mt command)
@@ -1099,7 +1315,8 @@ class Run:
         for name in sorted(os.listdir(old), key=nat) if os.path.isdir(old) else []:
             g = known.get(name.rsplit(".", 1)[0], {})
             rows.append({"id": name.rsplit(".", 1)[0] + " (earlier attempt)", "chapter": g.get("chapter", "?"), "agent": g.get("agent") or "?",
-                         "status": "set aside", "usage": ledger.read_group(os.path.join(old, name))})
+                         "status": "set aside", "usage": ledger.read_all(os.path.join(old, name))})
+        rows += [{"id": f"({which})", "chapter": c, "agent": owner.command(self.cfg, "script_command").split(" ")[0] or "?", "status": "done", "usage": u} for c, u, which in self.scripts()]
         if not rows:
             print("no group has started yet: nothing to count")
             return
@@ -1108,6 +1325,49 @@ class Run:
         except ValueError as e:
             sys.exit(str(e))
         print(ledger.report(rows, prices))
+
+    def revise(self, chapters):
+        """Finished chapters go back in the queue to be gone over, not to be made anew: the page folders stay, and what is on the pages with them."""
+        if not self.cfg["owner"]["on"]:
+            sys.exit("run.py revise needs [owner] on = true in run.toml")
+        if not chapters:
+            sys.exit("usage: run.py revise RUN_DIR CHAPTER...")
+        if self.other_runner():
+            sys.exit("a runner is working here: touch PAUSE, wait for it to end, and start it again afterwards")
+        q = self.queue()
+        for c in chapters:
+            mine = [g for g in q if g["chapter"] == c]
+            if not mine:
+                sys.exit(f"no chapter {c} in the queue")
+            kept, again = os.path.join(self.root, "before", c, time.strftime("%Y%m%d-%H%M%S")), False
+            for g in mine:
+                if g["status"] != "done":
+                    print(f"{g['id']}: {g['status']}, left as it is")
+                    continue
+                if not self.lay_open(g, g["folders"]) or not all(os.path.exists(os.path.join(self.gdir(g), p, "job.json")) for p in g["folders"]):
+                    print(f"{g['id']}: the cleaned pictures or the list of lines are gone (keep_for_review was off?), left as it is; `requeue` makes it anew")
+                    continue
+                os.makedirs(kept, exist_ok=True)
+                for src in g["pages"]:
+                    name = os.path.splitext(os.path.basename(src))[0] + ".png"
+                    copy_whole(os.path.join(self.out, c, name), os.path.join(kept, name))
+                self.carry_paid(g)
+                anew = owner.set_anew(self.gdir(g), g["folders"])
+                if anew:
+                    print(f"{g['id']}: lettered again by today's typesetter, every line in its old place: {', '.join(anew)}")
+                calls = os.path.join(self.gdir(g), "image-calls.jsonl")
+                if os.path.exists(calls):                                            # what the first round drew stays on record
+                    os.replace(calls, os.path.join(self.gdir(g), "image-calls-before-" + time.strftime("%Y%m%d-%H%M%S") + ".jsonl"))
+                if os.path.exists(os.path.join(self.gdir(g), "sizes-asked.json")):   # a new round is a new question
+                    os.remove(os.path.join(self.gdir(g), "sizes-asked.json"))
+                for k in ("started", "ended", "missing", "why", "flags", "new_glossary"):
+                    g.pop(k, None)
+                g.update(status="todo", revise=True)
+                again = True
+                print(f"{g['id']}: back in the queue to be gone over; the pages as they are now: {os.path.relpath(kept, self.root)}")
+            if again and os.path.exists(os.path.join(self.root, "endread", c, "mending.json")):      # new words want a new last read; what the first one said is kept
+                os.replace(os.path.join(self.root, "endread", c), os.path.join(kept, "endread"))
+        dump(q, self.queue_path)
 
     def requeue(self, ids):
         q = self.queue()
@@ -1144,10 +1404,13 @@ def init(root, pages):
         template = os.path.join(REPO, "skills", "manga-localize", "prompts", "series.template.md")   # nothing reaches a brief until answered
         with open(notes, "w") as f, open(template) as t:
             f.write(t.read())
+    if not os.path.exists(os.path.join(root, "styles.json")):       # without one, every group makes up its own
+        shutil.copyfile(os.path.join(REPO, "skills", "manga-localize", "prompts", "styles.template.json"), os.path.join(root, "styles.json"))
     q = Run(root).build()                                           # counted, not saved: the queue is cut when the run first starts,
     print(f"{root}: {len({g['chapter'] for g in q})} chapter(s), {sum(len(g['pages']) for g in q)} pages in {len(q)} groups "
-          f"of {DEFAULTS['run']['group_pages']}.")                   # so group_pages and only can still be changed
-    print("Next, in run.toml: confirm [pages] rights_confirmed, set [agent] command. Answer the questions in series.md (the series' own rules). Then `run.py run " + root + "`.")
+          f"of about {DEFAULTS['run']['group_pages']}.")                   # so group_pages and only can still be changed
+    print("Next, in run.toml: confirm [pages] rights_confirmed, set [agent] command. Answer the questions in series.md (the series' own rules), and make styles.json say how THIS artist prints (docs/typography.md)."
+          " Then `run.py run " + root + "`.")
 
 
 def main(argv):
@@ -1162,6 +1425,29 @@ def main(argv):
     if cmd == "requeue":
         root = rest[0] if rest and os.path.exists(os.path.join(rest[0], "run.toml")) else "."
         return Run(root).requeue(rest[1:] if root != "." else rest)
+    if cmd == "revise":
+        if not rest or rest[0] in ("-h", "--help"):
+            print(__doc__)
+            return
+        return Run(rest[0]).revise(rest[1:])
+    if cmd == "script":
+        import chapter
+        if not rest or rest[0] in ("-h", "--help"):
+            print(chapter.__doc__)
+            return
+        return chapter.main(Run(rest[0]), rest[1:])
+    if cmd == "book":
+        import book
+        if not rest or rest[0] in ("-h", "--help"):
+            print(book.__doc__)
+            return
+        return book.main(Run(rest[0]), rest[1:])
+    if cmd == "notes":
+        import notes
+        if not rest or rest[0] in ("-h", "--help"):
+            print(notes.__doc__)
+            return
+        return notes.main(Run(rest[0]), rest[1:])
     if cmd == "skim":
         import context
         if rest and rest[0] in ("-h", "--help"):

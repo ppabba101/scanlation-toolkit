@@ -41,6 +41,16 @@ def plain(text):
     return COMMENT.sub("", text).strip()
 
 
+def decisions(run):
+    """What was settled for this series: series.md without its comments; "" when there is nothing."""
+    name = run.cfg["series"]["notes"]
+    try:
+        with open(run.path(name), encoding="utf-8", errors="replace") as f:
+            return plain(f.read()) if name else ""
+    except OSError:
+        return ""
+
+
 def count(text):
     return len(re.findall(r"\S+", text))
 

@@ -49,7 +49,7 @@ def test_without_a_carry_in_the_brief_is_what_it_was(tmp_path):
 
 
 def test_a_carry_in_reaches_every_group_of_its_chapter_marked_as_background(tmp_path):
-    root = make_run(tmp_path, chapters=(("ch1", 5), ("ch2", 2)))
+    root = make_run(tmp_path, chapters=(("ch1", 5), ("ch2", 2)), group_pages=3)
     (root / "context").mkdir()
     (root / "context" / "ch1.md").write_text(NOTE + "\n<!-- checked against the book -->\n")
     for group in (0, 1):

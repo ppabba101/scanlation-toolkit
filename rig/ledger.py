@@ -14,7 +14,8 @@ never guessed. Counts are brought to one meaning whatever the tool calls them:
   output       output tokens, thinking included
   thinking     the part of `output` that was thinking, where the tool says
 
-Money appears only when the run folder has a `prices.toml`; this file holds no price. Each table of it is one
+Money comes from the run folder's `prices.toml`, and where that names no price, from the agent's own tool if it says
+what a job cost (Claude Code does, at list price). This file holds no price. Each table of prices.toml is one
 model (the name the agent's log gives) or, for a log that names no model, the group's agent or lane name:
 
   ["some-model"]
@@ -33,10 +34,20 @@ import tomllib
 KEYS = ("input", "cache_read", "cache_write", "output", "thinking")
 PRICE_KEYS = ("input", "output", "cache_read", "cache_write")
 FIRST = ("agent.jsonl", "claude-result.json")                       # where the wrappers and the example lines write
+OURS = ("gate", "eyes", "centring-", "names-", "chapter-script", "script")        # what the runner itself and the tools leave there
 LAST = ("agent.log",)                                               # the agent's own output, when it printed JSON there
 NOT_OUTPUT = {"glossary.json", "proposals.json", "styles.json", "image-calls.jsonl", "mt-repeat.json"}
 MARKS = ('"usage"', '"stats"', '"modelUsage"')                      # a long line with none of these is not parsed
 _CACHE: dict = {}
+
+
+def _add(t, counts):
+    """Counts added to a sum; money only where a tool reported some."""
+    for k in KEYS:
+        t[k] += _n(counts.get(k))
+    if isinstance(counts.get("usd"), (int, float)):
+        t["usd"] = round(t.get("usd", 0.0) + counts["usd"], 6)
+    return t
 
 
 def _n(x):
@@ -91,9 +102,7 @@ class _Reader:
     def result(self):
         by = {}
         for model, counts in self.rows.values():
-            t = by.setdefault(model, dict.fromkeys(KEYS, 0))
-            for k in KEYS:
-                t[k] += _n(counts.get(k))
+            _add(by.setdefault(model, dict.fromkeys(KEYS, 0)), counts)
         return {m: t for m, t in by.items() if any(t.values())}
 
 
@@ -143,7 +152,8 @@ class ClaudeCode(_Reader):
             for model, x in mu.items():
                 if isinstance(x, dict):
                     self.put((sid, model), model, input=x.get("inputTokens"), cache_read=x.get("cacheReadInputTokens"),
-                             cache_write=x.get("cacheCreationInputTokens"), output=x.get("outputTokens"), thinking=x.get("thinkingTokens"))
+                             cache_write=x.get("cacheCreationInputTokens"), output=x.get("outputTokens"), thinking=x.get("thinkingTokens"),
+                             **({"usd": x["costUSD"]} if isinstance(x.get("costUSD"), (int, float)) else {}))
         elif isinstance(u, dict) and "input_tokens" in u:
             self.put((sid, ""), "", input=u.get("input_tokens"), cache_read=u.get("cache_read_input_tokens"),
                      cache_write=u.get("cache_creation_input_tokens"), output=u.get("output_tokens"))
@@ -224,7 +234,8 @@ def read_group(gd):
     that holds usage is the answer (a wrapper may write the same stream to two places): the wrappers' own files,
     then any other .json or .jsonl directly in the folder, then agent.log."""
     try:
-        names = sorted(n for n in os.listdir(gd) if n.endswith((".json", ".jsonl")) and n not in NOT_OUTPUT and n not in FIRST)
+        names = sorted(n for n in os.listdir(gd) if n.endswith((".json", ".jsonl")) and n not in NOT_OUTPUT and n not in FIRST
+                       and not n.startswith(OURS))
     except OSError:
         return {"format": "unknown"}
     for name in (*FIRST, *names, *LAST):
@@ -233,6 +244,67 @@ def read_group(gd):
         if got:
             return {"format": got[0], "source": name, "models": got[1]}
     return {"format": "unknown"}
+
+
+def read_step(d, log):
+    """The same for one of several agents that ran in one folder, one after the other, whose own output is `log`."""
+    for name in (*FIRST, log):
+        p = os.path.join(d, name)
+        got = read_file(p) if os.path.isfile(p) else None
+        if got:
+            return {"format": got[0], "source": name, "models": got[1]}
+    return {"format": "unknown"}
+
+
+def merged(usages):
+    """Several agents' usage as one record."""
+    models, formats = {}, []
+    for u in usages:
+        if (u or {}).get("models"):
+            formats.append(u["format"])
+            for m, counts in u["models"].items():
+                _add(models.setdefault(m, dict.fromkeys(KEYS, 0)), counts)
+    return {"format": formats[0], "source": f"{len(formats)} agents", "models": models} if formats else {"format": "unknown"}
+
+
+def with_checks(usage, d):
+    """`usage` and the page checks made in the folder `d`, where the command that answered them says what each cost (Claude Code does).
+    Calls to a model endpoint name no cost and stay what they were: counted as calls."""
+    if not (usage or {}).get("models"):
+        return usage
+    models = {m: dict(c) for m, c in usage["models"].items()}
+    try:
+        with open(os.path.join(d, "image-calls.jsonl"), encoding="utf-8") as f:
+            lines = f.readlines()
+    except OSError:
+        return usage
+    for line in lines:
+        try:
+            r = json.loads(line)
+            u = r["usage"]
+            if isinstance(u["usd"], (int, float)):
+                _add(models.setdefault(r.get("model") or "page checks", dict.fromkeys(KEYS, 0)),
+                     {"input": u.get("prompt_tokens"), "output": u.get("completion_tokens"), "usd": u["usd"]})
+        except (ValueError, KeyError, TypeError):
+            continue
+    return {**usage, "models": models}
+
+
+def read_all(gd):
+    """A group with everybody who worked on it: the look at its pages (rig/gate.py) leaves the sum of all of them in gate.json.
+    The page checks are added where their cost is known."""
+    return with_checks(_agents(gd), gd)
+
+
+def _agents(gd):
+    try:
+        with open(os.path.join(gd, "gate.json"), encoding="utf-8") as f:
+            u = json.load(f).get("usage")
+        if isinstance(u, dict) and u.get("models"):
+            return u
+    except (OSError, ValueError, AttributeError):
+        pass
+    return read_group(gd)
 
 
 def total(usages):
@@ -267,12 +339,15 @@ def load_prices(root):
 
 def money(usage, prices, agent=""):
     """(money for one group, [model names with no price]). A model is looked up by the name its log gives, then by
-    the group's agent or lane name. None when nothing of the group could be priced."""
+    the group's agent or lane name; a price of yours goes before what the tool itself reported. None when neither says anything."""
     got, missing = None, []
     for model, c in ((usage or {}).get("models") or {}).items():
         p = (prices or {}).get(model) or (prices or {}).get(agent)
         if not p:
-            missing.append(model or agent or "?")
+            if isinstance(c.get("usd"), (int, float)):
+                got = (got or 0.0) + c["usd"]
+            else:
+                missing.append(model or agent or "?")
             continue
         got = (got or 0.0) + (_n(c.get("input")) * p["input"] + _n(c.get("output")) * p["output"]
                               + _n(c.get("cache_read")) * p.get("cache_read", p["input"])
@@ -284,11 +359,13 @@ def report(rows, prices):
     """The text of `run.py cost`. rows: [{"id", "chapter", "agent", "status", "usage"}], one per group attempt."""
     f = lambda n: f"{n:,}"  # noqa: E731
     cols = ("input", "cache_read", "cache_write", "output")
-    head = ["", "status", "read as", "model", "input", "cached input", "cache write", "output"] + (["money"] if prices else [])
+    own = bool(prices)
+    shown = own or any("usd" in c for r in rows for c in ((r["usage"] or {}).get("models") or {}).values())      # your prices, or what the agents' tool said
+    head = ["", "status", "read as", "model", "input", "cached input", "cache write", "output"] + (["money"] if shown else [])
     table, unknown, unpriced = [], [], set()
 
     def line(label, status, fmt, model, counts, usd):
-        return [label, status, fmt, model or "-"] + [f(counts[k]) for k in cols] + ([("-" if usd is None else f"${usd:,.2f}")] if prices else [])
+        return [label, status, fmt, model or "-"] + [f(counts[k]) for k in cols] + ([("-" if usd is None else f"${usd:,.2f}")] if shown else [])
 
     def group_by(key, title):
         table.append([title] + [""] * (len(head) - 1))
@@ -304,7 +381,7 @@ def report(rows, prices):
             if t is None:
                 table.append(["  " + str(name), many, "", "-"] + ["-"] * (len(head) - 4))
                 continue
-            usd = [money(r["usage"], prices, r.get("agent") or "")[0] for r in mine] if prices else []
+            usd = [money(r["usage"], prices, r.get("agent") or "")[0] for r in mine] if shown else []
             usd = [x for x in usd if x is not None]
             table.append(line("  " + str(name), many, "", "", t, sum(usd) if usd else None))
 
@@ -315,7 +392,7 @@ def report(rows, prices):
             unknown.append(r["id"])
             table.append(["  " + r["id"], r["status"], "unknown", "-"] + ["-"] * (len(head) - 4))
         for model, counts in models.items():
-            usd, missing = money({"models": {model: counts}}, prices, r.get("agent") or "") if prices else (None, [])
+            usd, missing = money({"models": {model: counts}}, prices, r.get("agent") or "") if shown else (None, [])
             unpriced.update(missing)
             table.append(line("  " + r["id"], r["status"], r["usage"]["format"], model, counts, usd))
     group_by(lambda r: r["chapter"], "by chapter")
@@ -330,13 +407,13 @@ def report(rows, prices):
                    f" (of it thinking {f(t['thinking'])}, where the agent's tool reports it)")
     if unknown and t is not None:
         out.append(f"tokens unknown for {len(unknown)} group(s), which are in no total: {', '.join(unknown[:12])}{' ...' if len(unknown) > 12 else ''}")
-    if not prices:
+    if not shown:
         out.append("no price was given: tokens only. For money, write prices.toml in the run folder (docs/operations.md).")
     elif t is not None:
         usd = [money(r["usage"], prices, r.get("agent") or "")[0] for r in rows]
         usd = [x for x in usd if x is not None]
-        out.append(f"money: ${sum(usd):,.2f} by prices.toml. An estimate from your own prices, not a bill: agents on a subscription "
-                   "cost what the subscription costs.")
+        out.append(f"money: ${sum(usd):,.2f} " + ("by prices.toml. An estimate from your own prices" if own else "by the agents' own tool, at list price. An estimate")
+                   + ", not a bill: agents on a subscription cost what the subscription costs.")
         if unpriced:
             out.append(f"no price for: {', '.join(sorted(unpriced))}. Their tokens are in no money figure: add a table for each to prices.toml.")
     return "\n".join(out)

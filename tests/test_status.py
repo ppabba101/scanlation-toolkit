@@ -24,7 +24,7 @@ def no_outside_assets(page):
 
 
 def test_a_run_leaves_a_status_file_and_a_page_with_its_counts_and_its_last_failure(tmp_path):
-    root = make_run(tmp_path, agent=HALF, chapters=(("ch1", 5), ("ch2", 2)))
+    root = make_run(tmp_path, agent=HALF, chapters=(("ch1", 5), ("ch2", 2)), group_pages=3)
     rig.Run(str(root)).run()
     s = json.load(open(root / "status.json"))
     assert s["state"] == "ended" and s["not_starting"] == "queue empty"

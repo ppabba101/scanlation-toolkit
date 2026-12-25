@@ -25,7 +25,7 @@ echo "The  First Step" > chapter-title.txt
 '''
 
 
-def make_run(tmp_path, agent=AGENT, chapters=(("ch1", 5), ("ch2", 2)), **settings):
+def make_run(tmp_path, agent=AGENT, chapters=(("ch1", 5), ("ch2", 2)), owner=False, **settings):
     pages = tmp_path / "pages"
     for name, n in chapters:
         (pages / name).mkdir(parents=True)
@@ -35,9 +35,12 @@ def make_run(tmp_path, agent=AGENT, chapters=(("ch1", 5), ("ch2", 2)), **setting
     rig.init(str(root), str(pages))
     (root / "agent-stub.sh").write_text(agent)
     cfg = (root / "run.toml").read_text()
-    cfg = cfg.replace("command = '''codex exec --skip-git-repo-check -C \"$PWD\" \"$(cat brief.txt)\"'''", f"command = 'sh {root}/agent-stub.sh'")
+    cfg = cfg.replace("command = '''codex exec --web-search live --skip-git-repo-check -C \"$PWD\" \"$(cat brief.txt)\"'''", f"command = 'sh {root}/agent-stub.sh'")
     cfg = cfg.replace("workers = 2", "workers = 3\npoll_seconds = 0.2")
     cfg = cfg.replace("rights_confirmed = false", "rights_confirmed = true")
+    if not owner:                                                   # the long step-by-step brief; test_owner.py has the other way
+        assert "[owner]\non = true" in cfg
+        cfg = cfg.replace("[owner]\non = true", "[owner]\non = false")
     for k, v in settings.items():
         old = [line for line in cfg.splitlines() if line.startswith(k + " =")][0]
         cfg = cfg.replace(old, f"{k} = {v}")
@@ -53,7 +56,7 @@ def queue(root):
 
 
 def test_a_run_files_every_page_and_ends_by_itself(tmp_path):
-    root = make_run(tmp_path)
+    root = make_run(tmp_path, group_pages=3)
     (root / "series.md").write_text("- The heroine's name is never shortened.\n")
     assert [g["id"] for g in queue(root)] == ["ch1-01", "ch1-02", "ch2-01"]
     rig.Run(str(root)).run()
@@ -65,6 +68,22 @@ def test_a_run_files_every_page_and_ends_by_itself(tmp_path):
     assert (root / "groups" / "ch1-01" / "notes.txt").exists(), "the series notes reach the brief"
     assert json.load(open(root / "mt-restore.json"))["backend"] == "local"
     assert "queue empty" in (root / "last-run.txt").read_text()
+
+
+def test_a_chapter_added_later_joins_the_queue_and_an_unbegun_one_can_leave_it(tmp_path):
+    root = make_run(tmp_path, chapters=(("ch1", 2), ("ch2", 2), ("ch3", 2)), only='["ch1"]')
+    rig.Run(str(root)).run()
+    assert [(g["id"], g["status"]) for g in queue(root)] == [("ch1-01", "done")]
+    cfg = root / "run.toml"
+    cfg.write_text(cfg.read_text().replace('only = ["ch1"]', 'only = ["ch2", "ch3"]'))
+    r = rig.Run(str(root))
+    q = r.queue()
+    r.follow_only(q)
+    assert [(g["id"], g["status"]) for g in q] == [("ch1-01", "done"), ("ch2-01", "todo"), ("ch3-01", "todo")], "what was done stays"
+    cfg.write_text(cfg.read_text().replace('only = ["ch2", "ch3"]', 'only = ["ch2"]'))
+    rig.Run(str(root)).run()
+    assert [(g["id"], g["status"]) for g in queue(root)] == [("ch1-01", "done"), ("ch2-01", "done")]
+    assert (root / "out" / "ch2" / "001.png").exists() and "ch3 left the queue" in (root / "run.log").read_text()
 
 
 def test_a_finished_page_keeps_what_a_free_fix_needs_and_is_listed_for_review(tmp_path):
@@ -316,3 +335,20 @@ def test_an_attempt_that_died_with_its_runner_keeps_its_paid_calls_when_it_is_ru
     r.run()
     g = queue(root)[0]
     assert g["status"] == "done" and g["paid_calls"] == 2 and [a["calls"] for a in g["earlier_paid"]] == [3]
+
+
+def test_too_much_swap_holds_new_groups_while_others_run_and_never_stops_the_run(tmp_path, monkeypatch):
+    root = make_run(tmp_path, agent=AGENT + "\nsleep 1.5\n", chapters=(("ch1", 12),), max_swap_gb="0.5")
+    monkeypatch.setattr(rig.Run, "swap_gb", staticmethod(lambda: 9.0))
+    rig.Run(str(root)).run()
+    q = sorted(queue(root), key=lambda g: g["started"])
+    assert [g["status"] for g in q] == ["done"] * 3 and "holding: memory" in (root / "run.log").read_text()
+    assert q[2]["started"] - q[0]["started"] >= 2, "one after the other, though three may work at a time"
+
+
+def test_groups_are_cut_evenly_and_no_page_is_left_alone():
+    assert rig.even(5, 4) == [5] and rig.even(9, 4) == [5, 4] and rig.even(42, 6) == [6] * 7 and rig.even(3, 1) == [1, 1, 1]
+    for n in range(1, 90):
+        for size in (2, 4, 6):
+            cut = rig.even(n, size)
+            assert sum(cut) == n and max(cut) - min(cut) <= 1 and max(cut) <= 1.5 * size

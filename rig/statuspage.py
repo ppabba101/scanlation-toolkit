@@ -53,8 +53,10 @@ def snapshot(run, q, why=None, hold=None, live=False, now=None):
         prices = ledger.load_prices(run.root)
     except ValueError as e:
         prices, snap["prices_error"] = None, str(e)
-    if prices:                                                      # money only from the operator's own prices
-        usd = [ledger.money(usages[g["id"]], prices, g.get("agent") or "")[0] for g in filed + by["running"]]
+    usd = [ledger.money(usages[g["id"]], prices, g.get("agent") or "")[0] for g in filed + by["running"]] if not snap.get("prices_error") else []
+    if usd:                                                         # and the chapters' scripts and last reads, as the cap counts them
+        usd += [ledger.money(u, prices)[0] for _, u, _ in run.scripts()]
+    if prices or any(x is not None for x in usd):                   # from the operator's own prices, or what the agent's tool reported
         snap["money"] = round(sum(x for x in usd if x is not None), 2)
     mins = sorted((g["ended"] - g["started"]) / 60 for g in by["done"] if "ended" in g and "started" in g)
     snap["median_group_minutes"] = round(mins[len(mins) // 2]) if mins else None
@@ -146,7 +148,7 @@ def render(snap):
         tiles.append((f'<span title="{n(t["output"])}">{short(t["output"])}</span>', "output tokens", ""))
         tiles.append((f'<span title="{n(fed)}">{short(fed)}</span>', f"input tokens, {100 * t['cache_read'] // max(1, fed)}% of them cached", ""))
     if "money" in snap:
-        tiles.append((f"${snap['money']:,.2f}", "agent tokens at your prices", ""))
+        tiles.append((f"${snap['money']:,.2f}", "agent tokens, an estimate", ""))
     out.append('<div class="tiles">' + "".join(f'<div class="tile"><b>{b}</b><small>{e(s)}</small>{extra}</div>' for b, s, extra in tiles) + "</div>")
     notes = []
     if not t:

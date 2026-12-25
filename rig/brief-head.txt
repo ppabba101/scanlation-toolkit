@@ -4,7 +4,7 @@ Group folder: {g}
 Page folders, in reading order: {folders}
 These are pages {first}-{last} of the {total} pages of chapter "{chapter}"; other agents are doing the chapter's other pages at the same time, so consistency comes from the shared files in the group folder:
 - glossary.json is the SERIES glossary: read it first and use every rendering in it exactly; you may NOT change it. New names and terms go in `proposals.json` beside it: `{{"characters": [], "terms": [], "signs": [], "effects": []}}`, each entry `{{"ja": "...", "en": "...", "note": "..."}}`. An entry marked "locked" was set by the human reviewer and is never proposed again under another rendering.
-- styles.json, when present, is the style sheet: give every region a style from it. If it lacks a style you need, add one; never change an existing one, and do not add a second name for a style that exists.
+- styles.json, when present, is the style sheet: give every region a style from it. Lettering that comes back in a series and has a look of its own (a status window, a chat, a letter being read, a chime) is made once: `./mt look` lists what there is, with pictures, also what others saved a minute ago. If a look is missing, work it out and save it with `./mt look save` before you go on, so that nobody else makes a second one. Never change an existing one.
 Skill: {skill}/ . Read SKILL.md in full, and BUBBLES.md and FONTS.md. Your brief is below (written for one page: do it for each page in turn).
 
 What is particular to this run:

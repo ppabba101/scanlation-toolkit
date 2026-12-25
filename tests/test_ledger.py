@@ -58,11 +58,11 @@ def test_claude_code_counts_every_model_and_a_resumed_session_once(tmp_path):
                 "modelUsage": {m: {"inputTokens": i, "outputTokens": o, "cacheReadInputTokens": r, "cacheCreationInputTokens": w, "costUSD": 1.0}
                                for m, (i, o, r, w) in models.items()}}
     (tmp_path / "claude-result.json").write_text(json.dumps(result("s1", big=(10, 20, 30, 40), small=(1, 2, 3, 4))))
-    assert ledger.read_group(str(tmp_path))["models"] == {"big": counts(input=10, output=20, cache_read=30, cache_write=40),
-                                                          "small": counts(input=1, output=2, cache_read=3, cache_write=4)}
+    assert ledger.read_group(str(tmp_path))["models"] == {"big": {**counts(input=10, output=20, cache_read=30, cache_write=40), "usd": 1.0},
+                                                          "small": {**counts(input=1, output=2, cache_read=3, cache_write=4), "usd": 1.0}}
     # the same session resumed reports its whole total again; another session is added
     (tmp_path / "claude-result.json").write_text(lines(result("s1", big=(10, 20, 30, 40)), result("s1", big=(15, 25, 35, 45)), result("s2", big=(1, 1, 1, 1))))
-    assert ledger.read_group(str(tmp_path))["models"] == {"big": counts(input=16, output=26, cache_read=36, cache_write=46)}
+    assert ledger.read_group(str(tmp_path))["models"] == {"big": {**counts(input=16, output=26, cache_read=36, cache_write=46), "usd": 2.0}}
     # with no per-model table, the main loop's own usage is all there is
     (tmp_path / "claude-result.json").write_text(json.dumps({"type": "result", "session_id": "s3", "usage": {
         "input_tokens": 7, "output_tokens": 8, "cache_read_input_tokens": 9, "cache_creation_input_tokens": 10}}))
@@ -164,6 +164,36 @@ def test_max_usd_stops_new_groups_only_when_there_are_prices(tmp_path):
     rig.Run(str(root)).run()
     assert [g["status"] for g in queue(root)] == ["done", "done", "done"]
     assert "max_usd is set but the run folder has no prices.toml" in (root / "run.log").read_text()
+
+
+CLAUDE_LOG = """printf '{"type": "result", "session_id": "s", "modelUsage": {"m": {"inputTokens": 5, "outputTokens": 5, "costUSD": 5.0}}}' > claude-result.json; """
+
+
+def test_max_usd_works_without_prices_when_the_agents_tool_says_what_it_cost(tmp_path, capsys):
+    root = make_run(tmp_path, agent=CLAUDE_LOG + AGENT, chapters=(("ch1", 3),), group_pages=1, workers=1, max_usd=9)
+    rig.Run(str(root)).run()
+    assert [g["status"] for g in queue(root)] == ["done", "done", "todo"]
+    assert "max_usd reached ($10.00 used by the agents this run, as the agents reported it)" in (root / "last-run.txt").read_text()
+    capsys.readouterr()
+    rig.main(["cost", str(root)])
+    out = capsys.readouterr().out
+    assert "money: $10.00 by the agents' own tool" in out and "no price was given" not in out
+    (root / "prices.toml").write_text('["m"]\ninput = 0\noutput = 0\n')                # prices of your own go first
+    rig.main(["cost", str(root)])
+    assert "money: $0.00 by prices.toml" in capsys.readouterr().out
+
+
+CHECK_LOG = """printf '{"kind": "proofread", "model": "m", "usage": {"prompt_tokens": 7, "completion_tokens": 1, "usd": 5.0}}\\n{"kind": "edit", "model": "other", "usage": {"input_tokens": 9}}\\nnot json\\n' > image-calls.jsonl; """
+
+
+def test_page_checks_that_name_their_cost_count_toward_the_money(tmp_path, capsys):
+    root = make_run(tmp_path, agent=CLAUDE_LOG + CHECK_LOG + AGENT, chapters=(("ch1", 3),), group_pages=1, workers=1, max_usd=9)
+    rig.Run(str(root)).run()                                         # 5.00 for the agent and 5.00 for its page check: one group is enough
+    assert [g["status"] for g in queue(root)] == ["done", "todo", "todo"]
+    assert "max_usd reached ($10.00" in (root / "last-run.txt").read_text()
+    capsys.readouterr()
+    rig.main(["cost", str(root)])
+    assert "money: $10.00" in capsys.readouterr().out                # a call that names no cost adds nothing
 
 
 def test_a_broken_price_file_holds_a_capped_run_instead_of_running_uncapped(tmp_path):

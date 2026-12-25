@@ -7,8 +7,8 @@ judged not good enough.
 
 | Agent | Command |
 |---|---|
-| Codex CLI | `codex exec -m <model> -c model_reasoning_effort=high --skip-git-repo-check -C "$PWD" "$(cat brief.txt)"` |
-| Claude Code | `claude -p "$(cat brief.txt)" --model <model> --permission-mode auto --output-format json > claude-result.json` |
+| Codex CLI | `codex exec -m <model> --effort high --skip-git-repo-check -C "$PWD" "$(cat brief.txt)"` |
+| Claude Code | `sh /path/to/rig/agents/claude-agent.sh`; for the readers `CLAUDE_EFFORT=low sh /path/to/rig/agents/claude-agent.sh` |
 | Antigravity CLI (Gemini) | `AGY_MODEL=<model> sh /path/to/rig/agents/agy-agent.sh` |
 | pi, on a metered API key | `PI_PROVIDER=openai PI_MODEL=<model> PI_THINKING=high sh /path/to/rig/agents/pi-agent.sh` |
 
@@ -16,16 +16,20 @@ In `run.toml` wrap a command that contains double quotes in `'''triple single qu
 
 `run.py cost` reads the tokens a group used from the structured output its tool left in the group folder
 ([docs/operations.md](../docs/operations.md)). The Claude Code line and both wrappers already leave it. The Codex
-line above does not, so its groups' tokens are reported as unknown; adding `--json -o report.txt` after
-`codex exec` makes it print its event stream into `agent.log` and keep the final report as text. That form is
-from Codex's documentation and has not been run here.
+line above does not, so its groups' tokens are reported as unknown; adding `--json -o last-message.txt`
+after `codex exec` makes it print its event stream into `agent.log` and keep its last words as text. Give it
+that name or another of your own, not `report.txt`: the agents write a file of that name, and Codex then ends
+with "output path was replaced" and an error, after all the work is done.
 
 What each needs to know:
 
-- **Codex CLI.** Give the effort on the command line; left out, it comes from the user's config file. Session
+- **Codex CLI.** Give the effort on the command line; left out, it comes from the user's config file. (Releases before `--effort`
+  take `-c model_reasoning_effort=high`.) Session
   logs with every page image the agent looked at pile up under `~/.codex/sessions` (hundreds of MB a group):
   clear them between runs.
-- **Claude Code.** `--permission-mode auto` (or your own allow-list) so it does not stop to ask.
+- **Claude Code.** The wrapper runs `claude -p` with `--permission-mode auto`, so it does not stop to ask, without your own
+  settings and servers, and works from inside a Claude Code session too. `CLAUDE_MODEL`, `CLAUDE_EFFORT` and
+  `CLAUDE_MAX_USD` (a limit for one job) change it.
 - **Antigravity CLI.** The subscription has a five-hour limit inside the weekly one. The wrapper waits for a
   refill and resumes the same conversation; set `max_minutes` with that wait in mind, or use the lane's
   `hold_until` ([docs/scheduling.md](../docs/scheduling.md)) so groups are not started into a spent window.
