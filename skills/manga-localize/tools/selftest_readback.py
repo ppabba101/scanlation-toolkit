@@ -57,5 +57,26 @@ check(judge_reading("STOMP", L([(c, [100 * i, 0, 100 * i + 80, 100]) for i, c in
 found = []
 _effects({"page": 1, "sfx": [{"id": "s1", "text": "STOMP", "box": [1, 2, 3, 4]}, {"id": "s2", "ja": "x", "box": [1, 2, 3, 4]}, {"id": "s3", "en": "BAM", "box": [5, 6, 7, 8]}], "kept": [{"id": "k1", "box": [0, 0, 1, 1]}]}, found)
 check([f[:2] for f in found] == [("s1", "STOMP"), ("s3", "BAM")], "effects are taken from the inventory with their English; kept items and effects without English are not")
+# tails: the source's long stroke redrawn as the leg of the last letter
+from mtlib.read import last_letter_tail  # noqa: E402
+from mtlib.model import asks_for_tail  # noqa: E402
+P193 = L([("C", [80, 137, 234, 333]), ("H", [116, 325, 223, 453]), ("E", [157, 444, 251, 557]), ("E", [189, 550, 274, 653]), ("R", [219, 648, 357, 1041])])
+check(last_letter_tail(P193) > 1.6, "the shipped CHEER of ch. 265 with the stroke hanging from its R is a tail")
+check(last_letter_tail(CHEER) > 1.6, "so is the recorded CHEER of 2026-12-09")
+for n_, l_ in (("SHOUT", SHOUT), ("CRASH", CRASH), ("STOMP", STOMP)):
+    check(last_letter_tail(l_) == 0, f"{n_} has no tail")
+R = "It was a hook with a long thin tapering wedge below. Requirements:\n1. "
+check(asks_for_tail(R + "the leg of the final R stretches into a long thin needle point where the wedge ended.") is not None, "the prompt that made it is caught")
+check(asks_for_tail(R + "Letters of one length, C at the top and R at the bottom.") is None, "a source described with a wedge is not a request for one")
+check(asks_for_tail(R + "No letter has a long tail or a stroke longer than the others.") is None, "forbidding a tail is not asking for one")
+check(asks_for_tail(R + "Remove every stroke completely, the long tapering tail included.") is None, "removing the tail is not asking for one")
+check(asks_for_tail(R + "Every stroke of every letter is a slender needle tapering to a point at both ends.") is None, "a needle-built hand is a style, not a tail")
+
+from mtlib.read import lettering_boxes
+_L = [{"id": "b1", "kind": "balloon", "box": [0, 0, 9, 9]}, {"id": "s1", "kind": "sfx", "box": [1, 1, 50, 50]}, {"id": "n1", "kind": "sign", "box": [5, 5, 20, 20]}]
+for _name, _o in (("a plain list", _L), ("one section", {"items": _L}), ("nested", {"page": {"all": _L}})):
+    _out = []; lettering_boxes(_o, _out)
+    check([i for i, _ in _out] == ["s1", "n1"], f"an inventory written as {_name} gives its effect and sign boxes")
+
 print("\n" + ("ALL PASSED" if not fails else f"{len(fails)} FAILED"))
 sys.exit(1 if fails else 0)

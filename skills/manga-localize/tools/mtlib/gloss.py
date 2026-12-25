@@ -16,11 +16,15 @@ A region in the job:
   "beside"   where the Japanese is: a box [x0, y0, x1, y1] or a mask file (its stroke mask). "like" is used
              when "beside" is absent.
   "why"      "two failed edits" or "ornate sign". Required: a gloss with no reason is refused.
+             A series whose brief says that effects stay as drawn uses "series keeps effects"; no other job may.
   "at"       [cx, cy], the centre of the English, to place it yourself. Without it the tool proposes the nearest
              clear ground beside the box.
+             A series' glosses are placed together (glossplan.py): "at" is then a wish, kept if it pairs well;
+             "at_fixed": true makes it an order.
   "panel"    [x0, y0, x1, y1], the panel it must stay inside. Without it the tool infers the panel from the
              long straight border lines round the box, and says so when it finds none.
-  "size"     px; else the job's `"gloss": {"size": N}`; else `"gloss": {"scale": 0.7}` times the job's dialogue
+  "size"     px, kept as given. A series' glosses all have one size, face and weight, so leave it out there (it is held near that size, and "font"
+             and "rotate" are not used). Without one the job's `"gloss": {"size": N}`; else `"gloss": {"scale": 0.7}` times the job's dialogue
              size (`defaults.max_size`). The 0.7 is a starting guess, not a measured convention.
 
 Job-wide, all optional: `"gloss": {"size", "scale", "outline" (px), "reach" (how far from the box to look, in
@@ -36,10 +40,47 @@ import numpy as np
 from .common import die, load_mask, parse_color
 
 REASONS = ("two failed edits", "ornate sign")
+SERIES_REASON = "series keeps effects"   # chosen for a whole series: only its own brief says so
+SERIES_SIZE = 0.015  # of the page's height: the least size of a series gloss (24 px on a 2400 px page could not be read, trial of 2026-12-21)
+STRIP_SIZE = 0.04    # of the width of a strip (28 px of 690): its pieces are cut to any height, and it is read as wide as the phone
 SCALE = 0.7          # of the job's dialogue size
 REACH = 4.0          # gloss sizes from the box
 CLEAR = 0.02         # this share of the ground under the text may be line or tone and it still counts as clear
 SIDES = ("below", "right", "above", "left")     # the order in which equally near, equally clear places are preferred
+
+
+def _kana(t: str) -> str:
+    """An effect's kana without the marks that only lengthen or clip it, so ゴンッ, ゴン and ごん… compare equal. Of a Korean or Chinese one, its letters without the marks."""
+    other = "".join(c for c in str(t) if "가" <= c <= "힣" or "ㄱ" <= c <= "ㅣ" or "一" <= c <= "鿿")
+    if other and not any("ぁ" <= c <= "ヺ" for c in str(t)):
+        return other
+    t = "".join(chr(ord(c) + 0x60) if "ぁ" <= c <= "ゖ" else c for c in str(t))
+    return "".join(c for c in t if "ァ" <= c <= "ヺ" and c != "ッ")
+
+
+def listed(ja: str, base_dir: str) -> str | None:
+    """The English the series glossary (beside the page folder) gives this effect, or None."""
+    import json
+    try:
+        with open(os.path.join(base_dir, "..", "glossary.json")) as f:
+            rows = json.load(f).get("effects") or []
+        rows = [(x.get("ja"), x.get("en")) for x in rows] if isinstance(rows, list) else [(k, v.get("en") if isinstance(v, dict) else v) for k, v in rows.items()]
+        want = _kana(ja)
+        return next((str(en) for k, en in rows if en and want and any(_kana(part) == want for part in str(k).replace("、", "/").split("/"))), None)
+    except Exception:  # noqa: BLE001  (no glossary, or one of another shape: nothing to compare with)
+        return None
+
+
+def is_strip(H: int, W: int) -> bool:
+    """A piece of a long strip rather than a page. The runner says so (MT_STRIP), since a short piece looks like a page; without it, a very tall picture is one."""
+    return {"1": True, "0": False}.get(os.environ.get("MT_STRIP", ""), H > 2.2 * W)
+
+
+def series_size(cfg: dict, H: int, W: int) -> float:
+    """The one size of the words beside a series' drawn effects: of a page seen whole, by its height; of a strip, by its width, whatever the height of the piece."""
+    if is_strip(H, W):
+        return float(round(STRIP_SIZE * W))                    # not the job's own: one group of a webtoon had set 18 px where the other had 22
+    return max(cfg["size"], float(round(SERIES_SIZE * H)))
 
 
 def settings(job: dict, defaults: dict) -> dict:
@@ -54,7 +95,7 @@ def settings(job: dict, defaults: dict) -> dict:
 def check(raw: dict) -> None:
     """A gloss must say why it is one, and where the lettering it glosses is."""
     rid = raw.get("id")
-    if raw.get("why") not in REASONS:
+    if raw.get("why") not in REASONS + (SERIES_REASON,):
         die(f"region {rid}: \"mode\": \"gloss\" needs \"why\": one of {', '.join(repr(x) for x in REASONS)}. A gloss is a fallback: "
             f"the Japanese is replaced unless the edit was tried and failed twice, or a sign is too ornate to recreate. "
             f"If neither is true, replace it (remove \"mode\").")
@@ -110,12 +151,28 @@ class Ground:
         self.paper = tuple(int(v) for v in np.median(page_rgb[lightest], axis=0)) if g.max() >= 128 else (255, 255, 255)
         self.ink = tuple(int(v) for v in np.median(page_rgb[darkest], axis=0)) if g.min() < 128 else (17, 17, 17)
         self._panels = None
+        self.marks_ii = None
+        spread = page_rgb.max(axis=2).astype(np.int16) - page_rgb.min(axis=2)
+        if float((spread > 30).mean()) > 0.05:             # a page in colour: black lines on night blue are as much in the way as on paper
+            around = cv2.medianBlur(page_rgb, 41)
+            self.marks_ii = _sums(np.abs(page_rgb.astype(np.int16) - around).max(axis=2) > 45)
+
+    def light(self) -> tuple:
+        """What white is on this page: its paper, if it has any. The lightest quarter of a night scene is blue or black: a chapter had the same "Creak" in white,
+        in blue and in black with a white rim, from one picture to the next."""
+        return self.paper if sum(self.paper) >= 3 * 215 else (250, 250, 250)
+
+    def deep(self) -> tuple:
+        return self.ink if sum(self.ink) <= 3 * 60 else (17, 17, 17)
 
     def unclear(self, x0, y0, x1, y1):
         """The share of a rectangle that is not the ground's own tone: dark marks on a light ground, light ones on
         a dark ground. 0 is flat paper or solid black; lines, tone dots and art raise it."""
         d = _in(self.dark_ii, x0, y0, x1, y1) / np.maximum(1, (x1 - x0) * (y1 - y0))
-        return np.minimum(d, 1.0 - d), d
+        u = np.minimum(d, 1.0 - d)
+        if self.marks_ii is not None:
+            u = np.maximum(u, _in(self.marks_ii, x0, y0, x1, y1) / np.maximum(1, (x1 - x0) * (y1 - y0)))
+        return u, d
 
     def panels(self) -> np.ndarray:
         """Each pixel's panel, as a label: the page cut along its long straight edges, where the tone changes
@@ -157,17 +214,22 @@ class Ground:
         return lab != mine, "found from its border lines"
 
 
-def render(lines: list, fpath: str, size: float, fill: tuple, outline: float, outline_col: tuple, line_spacing: float):
-    """The glyphs and their outline on a transparent layer cut to the ink, and nothing else."""
+def render(lines: list, fpath: str, size: float, fill: tuple, outline: float, outline_col: tuple, line_spacing: float, heavy: float = 0.0):
+    """The glyphs and their outline on a transparent layer cut to the ink, and nothing else. `heavy` px thicken the strokes on
+    every side, so that the word of a loud effect is not a large thin one."""
     from . import letter
     font = letter.font_at(fpath, size)
-    layer = letter._draw_lines(lines, font, fill, {"width": outline, "color": list(outline_col)}, size * line_spacing)
+    apart = 1.6 * round(heavy)                      # thicker letters need the room between them that they took
+    layer = letter._draw_lines(lines, font, fill, {"width": outline + round(heavy), "color": list(outline_col)}, size * line_spacing, apart)
+    if round(heavy) > 0:
+        ink = letter._draw_lines(lines, font, fill, {"width": round(heavy), "color": list(fill)}, size * line_spacing, apart)
+        layer.alpha_composite(ink, ((layer.size[0] - ink.size[0]) // 2, (layer.size[1] - ink.size[1]) // 2))
     box = layer.getchannel("A").getbbox()
     return layer.crop(box) if box else layer
 
 
 def propose(g: Ground, box: list, avoid: np.ndarray, wh: tuple, size: float, reach: float, clear: float,
-            outside: np.ndarray | None) -> list:
+            outside: np.ndarray | None, near: bool = False) -> list:
     """Places for a block of wh = (w, h) beside the box, best first: clear ground first and nearest among it,
     else the least unclear. Each is {"at", "side", "gap", "ink_under", "clear"}; at most one per side follows the
     best. Empty when the block fits nowhere within reach."""
@@ -198,10 +260,17 @@ def propose(g: Ground, box: list, avoid: np.ndarray, wh: tuple, size: float, rea
     side = np.where(dy >= dx, np.where(cy >= bcy, 0, 2), np.where(cx >= bcx, 1, 3))
     along = np.where(side % 2 == 0, np.abs(cx - bcx), np.abs(cy - bcy))      # how far it has slid along that edge
     is_clear = unclear <= clear
+    # near AND level with the effect: a place that has slid to a corner reads as belonging to something else ("Bonk"
+    # landed on a character's hair, a corner away from its effect, with a free place right beside it: 2026-12-21)
+    cost = gap + 0.5 * along
     # clear ground first and the nearest of it; with none, the least unclear. Ties: side order, least slid, top-left.
-    # (distance is compared in steps of one gloss size: a pixel nearer does not outrank the side order)
-    key = np.lexsort((X, Y, np.round(gap), np.round(along), side, np.floor(gap / max(1.0, size)),
+    # (distance is compared in steps of half a gloss size: a pixel nearer does not outrank the side order)
+    key = np.lexsort((X, Y, np.round(gap), np.round(along), side, np.floor(cost / max(1.0, 0.5 * size)),
                       np.where(is_clear, 0.0, np.round(unclear, 2)), ~is_clear))
+    if near:
+        # A series gloss: closeness against quiet ground, not quiet ground at any distance. Two words had gone 80-100 px
+        # into the next panel for flat ground, where they read as that panel's sound; the edge carries a word over tone.
+        key = np.lexsort((X, Y, side, cost / size + 6.0 * np.maximum(0.0, unclear - clear)))
     out, seen = [], set()
     for k in key:
         s = int(side[k])
@@ -237,6 +306,13 @@ def taken(job: dict, base_dir: str, hw: tuple, but: str) -> np.ndarray:
     return out
 
 
+def jp_ink(g: Ground, jp: np.ndarray, x0: int, y0: int, w: int, h: int) -> bool:
+    """Does the rectangle cover ink of the Japanese itself? Inside a loose box round scattered kana there is free ground."""
+    a = jp[y0:y0 + h, x0:x0 + w]
+    u, _ = g.unclear(x0, y0, min(g.hw[1], x0 + w), min(g.hw[0], y0 + h))
+    return bool(a.any()) and float(u) > 0.02
+
+
 def set_gloss(raw: dict, r: dict, fpath: str, job: dict, cfg: dict, g: Ground, base_dir: str, S: float, placed: list):
     """Lay out one gloss. Returns (layer at output scale, its top-left on the output, the report row). `placed`
     holds the rectangles of glosses already laid out on this page, and is added to."""
@@ -245,12 +321,21 @@ def set_gloss(raw: dict, r: dict, fpath: str, job: dict, cfg: dict, g: Ground, b
     check(raw)
     box, jp = where(raw, base_dir, (H, W))
     size = float(raw["size"]) if raw.get("size") else cfg["size"]
+    series = raw["why"] == SERIES_REASON
+    size_from = "the region" if raw.get("size") else cfg["from"]
+    if raw.get("_planned") and not raw["_planned"].get("asked"):
+        size_from = "the one size of the series' notes"
+    if series and not raw.get("_planned") and size < series_size(cfg, H, W):
+        size, size_from = series_size(cfg, H, W), "the one size of the series' notes"
     outline = float(raw.get("outline") or cfg["outline"] or max(1.0, round(0.1 * size)))
+    if series:
+        outline = max(outline, float(round(0.1 * size)))          # one look: a job may not thin it
     spacing = float(r.get("line_spacing", 1.12))
     text = letter.font_safe(str(raw["text"]), fpath)
     lines = [letter._caps(r, ln.strip(), fpath) for ln in (raw.get("lines") or text.split("\n")) if ln.strip()]
     # measured with the outline it will carry, in plain black on clear: only its extent is wanted here
-    probe = render(lines, fpath, size, (0, 0, 0), outline, (255, 255, 255), spacing)
+    thick = float((raw.get("_planned") or {}).get("heavy", 0.0)) * size
+    probe = render(lines, fpath, size, (0, 0, 0), outline, (255, 255, 255), spacing, thick)
     w, h = probe.size
     pad = int(np.ceil(max(2.0, 0.3 * size)))
     avoid = cv2.dilate(jp.astype(np.uint8), np.ones((2 * pad + 1, 2 * pad + 1), np.uint8)) > 0
@@ -267,13 +352,25 @@ def set_gloss(raw: dict, r: dict, fpath: str, job: dict, cfg: dict, g: Ground, b
         panel = "the job"
     else:
         outside, panel = g.panel_of(box)
-    found = propose(g, box, avoid | others, (w, h), size, cfg["reach"], cfg["clear"], outside)
-    if raw.get("at") is not None:
+    found = [] if raw.get("_planned") else propose(g, box, avoid | others, (w, h), size, cfg["reach"], cfg["clear"], outside, near=series)
+    at_refused = None
+    if raw.get("at") is not None and series and found and not raw.get("_planned"):       # a place of the agent's own may not cover lettering
+        try:
+            ax, ay = (float(v) for v in raw["at"])
+            rx0, ry0 = max(0, int(round(ax - w / 2))), max(0, int(round(ay - h / 2)))
+            if jp_ink(g, jp, rx0, ry0, w, h) or others[ry0:ry0 + h, rx0:rx0 + w].any():
+                at_refused = [ax, ay]
+        except (TypeError, ValueError):
+            pass
+    if raw.get("at") is not None and at_refused is None:
         try:
             cx, cy = (float(v) for v in raw["at"])
         except Exception:  # noqa: BLE001
             die(f"region {raw.get('id')}: \"at\" must be [cx, cy], the centre of the English, not {raw['at']!r}")
         x0, y0 = int(round(cx - w / 2)), int(round(cy - h / 2))
+        fx, fy = min(max(x0, 4), W - w - 4), min(max(y0, 4), H - h - 4)
+        if max(abs(fx - x0), abs(fy - y0)) <= max(8, 0.75 * h) and W > w + 8 and H > h + 8:
+            x0, y0 = fx, fy                     # a few pixels over the edge: moved in, which is what was meant (a page failed as a whole for three)
         if x0 < 0 or y0 < 0 or x0 + w > W or y0 + h > H:
             die(f"region {raw.get('id')}: a gloss {w}x{h}px centred at {raw['at']} runs off the page ({W}x{H}). Move \"at\", or remove it and the tool proposes a place")
         bcx, bcy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
@@ -283,7 +380,7 @@ def set_gloss(raw: dict, r: dict, fpath: str, job: dict, cfg: dict, g: Ground, b
         u, _ = g.unclear(x0, y0, x0 + w, y0 + h)
         best = {"at": [cx, cy], "side": side, "gap": round(float(np.hypot(ddx, ddy)), 1), "ink_under": round(float(u), 3),
                 "clear": bool(u <= cfg["clear"])}
-        by = "the job"
+        by = "the plan for the page" if raw.get("_planned") else "the job"
     elif found:
         best, by = found[0], "the tool"
         x0, y0 = int(round(best["at"][0] - w / 2)), int(round(best["at"][1] - h / 2))
@@ -293,27 +390,94 @@ def set_gloss(raw: dict, r: dict, fpath: str, job: dict, cfg: dict, g: Ground, b
             f"a smaller \"size\", a shorter wording, or raise \"gloss\": {{\"reach\": N}} in the job.")
     over_jp = bool(jp[y0:y0 + h, x0:x0 + w].any())
     over_other = bool(others[y0:y0 + h, x0:x0 + w].any())
+    if raw.get("_planned"):                  # measured there to the strokes themselves; the boxes round loose kana overlap
+        over_jp = over_other = False
     out_of_panel = bool(outside is not None and outside[y0:y0 + h, x0:x0 + w].any())
+    if series and not raw.get("outline") and best["ink_under"] > cfg["clear"]:
+        outline = max(outline, float(round(0.14 * size)))      # over tone or line a stronger edge, still only round the glyphs
     # dark type with a paper outline on a light ground; on a dark ground the two change places
     _, d = g.unclear(x0, y0, x0 + w, y0 + h)
     on_dark = bool(d > 0.5)
-    fill = parse_color(raw["fill"]) if raw.get("fill") else (g.paper if on_dark else (17, 17, 17))
-    edge = g.ink if sum(fill) >= 384 else g.paper
+    fill = parse_color(raw["fill"]) if raw.get("fill") else (g.light() if on_dark else (17, 17, 17))
+    edge = g.deep() if sum(fill) >= 384 else g.light()
     if abs(sum(edge) - sum(fill)) < 240:                       # a page with no paper or no ink to speak of
         edge = (17, 17, 17) if sum(fill) >= 384 else (255, 255, 255)
-    layer = render(lines, fpath, size * S, tuple(fill), outline * S, edge, spacing)
+    # on plain ground of one middle tone (night blue, a grey wall) there is nothing to keep the letters clear of, and a black or white rim only makes them heavy
+    under = g.rgb[y0:y0 + h, x0:x0 + w].reshape(-1, 3)
+    low, high = np.percentile(under @ np.array([0.299, 0.587, 0.114]), (4, 96))
+    tone = tuple(int(v) for v in np.median(under, axis=0))
+    if high - low < 28 and abs(sum(tone) - sum(fill)) >= 240:
+        edge = tone
+    layer = render(lines, fpath, size * S, tuple(fill), outline * S, edge, spacing, thick * S)
     ox, oy = int(round((x0 + w / 2.0) * S - layer.size[0] / 2.0)), int(round((y0 + h / 2.0) * S - layer.size[1] / 2.0))
     placed.append((x0, y0, x0 + w, y0 + h))
     row = {"id": raw.get("id"), "status": "set", "mode": "gloss", "subtitled": True, "why": raw["why"],
-           "size": size, "size_from": "the region" if raw.get("size") else cfg["from"], "lines": lines,
+           "size": size, "size_from": size_from, "at_refused": at_refused, "ja": raw.get("ja"),
+           "glossary": listed(raw["ja"], base_dir) if raw.get("ja") else None, "lines": lines,
            "font": os.path.basename(fpath), "role": raw.get("font", r.get("font")), "style": raw.get("style"),
            "beside": box, "at": [round(best["at"][0], 1), round(best["at"][1], 1)], "placed_by": by,
            "side": best["side"], "gap": best["gap"], "ink_under": best["ink_under"], "clear": best["clear"],
            "ink_bbox": [x0, y0, x0 + w, y0 + h], "outline": outline, "on": "dark" if on_dark else "light",
            "fill": list(fill), "outline_colour": list(edge), "panel": panel,
            "over_japanese": over_jp, "over_lettering": over_other, "out_of_panel": out_of_panel,
-           "proposals": found[:4]}
+           "proposals": found[:4], "tell": (raw.get("_planned") or {}).get("tell"), "your_at_moved": (raw.get("_planned") or {}).get("moved")}
     return layer, (ox, oy), row
+
+
+def plan_page(job: dict, g: Ground, cfg: dict, base_dir: str, resolve) -> dict:
+    """Every series gloss of the job placed in one go (glossplan.py): {id: keys to set on its region}. {} when there is none.
+    `resolve(raw)` gives (region, font path). A region with "at_fixed": true keeps its own "at"."""
+    from . import glossplan, letter
+    H, W = g.hw
+    R = [x for x in job.get("regions", []) if x.get("mode") == "gloss" and x.get("why") == SERIES_REASON and not x.get("skip")
+         and str(x.get("text") or "").strip() and (x.get("beside") is not None or x.get("like"))]
+    if not R:
+        return {}
+    blocked = np.zeros((H, W), bool)
+    for x in job.get("regions", []):
+        if x.get("shape") is not None and not x.get("skip"):
+            blocked |= letter.shape_mask(x["shape"], (H, W), base_dir)
+    blocked = cv2.dilate(blocked.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    items, outside, face, fonts = [], {}, {}, {}
+    for x in R:
+        r, fpath = resolve(x)
+        box = where(x, base_dir, (H, W))[0]
+        plain = series_size(cfg, H, W)
+        size = glossplan.even(float(x["size"]), plain) if x.get("size") else plain
+        i = x["id"]
+        text = letter.font_safe(str(x["text"]), fpath)
+        words = text.replace("\n", " ").split()
+        ways = [[" ".join(words)]] + ([[" ".join(words[:len(words) // 2]), " ".join(words[len(words) // 2:])]] if len(words) > 1 else [])
+        if 3 <= len(words) <= 5:                    # one word to a line: a column beside an effect that runs down the page
+            ways.append(words)
+        fonts[i] = (r, fpath)
+        if x.get("panel") is not None:
+            a = [int(round(float(v))) for v in x["panel"]]
+            outside[i] = np.ones((H, W), bool)
+            outside[i][max(0, a[1]):a[3], max(0, a[0]):a[2]] = False
+        else:
+            outside[i] = g.panel_of(box)[0]
+        face[i] = {tuple(w): [letter._caps(r, ln, fpath) for ln in w] for w in ways}
+        items.append({"id": i, "box": box, "ja": x.get("ja"), "size": size, "exact": bool(x.get("size")), "ways": [list(x["lines"])] if x.get("at_fixed") and x.get("lines") else ways, "at": x.get("at"), "fixed": bool(x.get("at_fixed") and x.get("at") is not None)})
+    r0, f0 = fonts[items[0]["id"]]
+    seen: dict = {}
+
+    def measure(lines, size):
+        k = (tuple(lines), size)
+        if k not in seen:
+            o = float(cfg["outline"] or max(1.0, round(0.1 * size)))
+            seen[k] = render([letter._caps(r0, ln, f0) for ln in lines], f0, size, (0, 0, 0), o, (255, 255, 255), float(r0.get("line_spacing", 1.12))).size
+        return seen[k]
+    got = glossplan.plan(items, g.dark, lambda *a: g.unclear(*a)[0], blocked, outside, measure, g.rgb)
+    out = {}
+    for x in R:
+        p = got.get(x["id"])
+        if p is None:
+            continue
+        old = x.get("at")
+        moved = old if old is not None and float(np.hypot(old[0] - p["at"][0], old[1] - p["at"][1])) > 6 else None
+        out[x["id"]] = {"at": p["at"], "size": p["size"], "lines": p["lines"], "_planned": {"tell": p["tell"], "moved": moved, "choices": p["choices"], "asked": bool(x.get("size"))}}
+    return out
 
 
 def line_for(rep: dict) -> str:
@@ -322,6 +486,23 @@ def line_for(rep: dict) -> str:
     s = (f"  SUBTITLED  {rep['size']:g}px  {' / '.join(rep['lines'])}   {side} the Japanese, {rep['gap']:g}px from it, "
          f"centre ({rep['at'][0]:g}, {rep['at'][1]:g}) placed by {rep['placed_by']}; ink under the text {rep['ink_under']:.0%}"
          f"   [{rep['why']}; Japanese left as drawn; {rep['on']} ground]")
+    if rep.get("your_at_moved"):
+        s += (f"\n             NOTE: your \"at\" {rep['your_at_moved']} was weighed with every other effect on the page and this place pairs better. Look at it; if yours is truly better set \"at_fixed\": true"
+              + (" and a \"size\" that fits there." if rep["size_from"] != "the region" else "."))
+    if rep.get("placed_by") == "the plan for the page" and rep["gap"] > rep["size"]:
+        s += f"\n             LOOK: no free place nearer than {rep['gap']:g}px was found: is it plain which effect it goes with? A shorter word may fit closer."
+    if (rep.get("tell") or 0) > 0.5:
+        s += f"\n             LOOK: another effect is nearly as near to this word as its own (ratio {rep['tell']}): is it plain which one it goes with?"
+    if rep.get("at_refused"):
+        s += f"\n             NOTE: your \"at\" {rep['at_refused']} covered lettering, so the tool's own place was used."
+    if rep["why"] == SERIES_REASON and not rep.get("ja"):
+        s += "\n             NOTE: add \"ja\": the kana as you read them, so the word can be compared with the glossary."
+    said = " ".join(rep["lines"]).strip(" .!?~").lower()
+    if rep.get("glossary") and said not in [x.strip(" .!?~").lower() for x in rep["glossary"].replace(",", "/").split("/")]:
+        s += f"\n             <-- THE GLOSSARY SAYS {rep['glossary']!r} for {rep['ja']}: use it, unless the panel plainly shows another sound."
+    if rep["why"] == SERIES_REASON and rep["gap"] > 1.5 * rep["size"]:
+        s += (f"\n             <-- FAR FROM ITS EFFECT ({rep['gap']:g}px): it may read as another panel's sound. Look at it; tighten \"beside\" to the"
+              f" largest piece, or give \"at\" beside the kana.")
     if not rep["clear"]:
         s += (f"\n             <-- OVER ART: {rep['ink_under']:.0%} of the ground under it is line or tone, and there is no box to hide that."
               f" Look at it at 2x. If it does not read or covers something that matters, give \"at\": [cx, cy] on clearer ground.")

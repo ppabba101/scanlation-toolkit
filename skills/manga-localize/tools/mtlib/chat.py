@@ -18,16 +18,23 @@ sent: the model may have done the work, and the endpoint may charge for it. So t
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import json
 import os
+import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
 
+from . import way
 from .model import endpoint
 
 ATTEMPTS = 4
 RETRY_HTTP = (400, 429, 500, 502, 503)
+STAND_IN = {"gpt-6.1-sol": "gpt-6.2-sol", "gpt-6.2-sol": "gpt-6-sol"}
+_BUSY: set = set()
 
 
 class ChatError(RuntimeError):
@@ -45,7 +52,7 @@ def log_call(kind: str, model: str, seconds: float, usage=None, **more) -> None:
         pass
 
 
-def ask(model: str, prompt: str, jpeg: bytes, timeout: int, kind: str, max_tokens: int = 6000) -> tuple[dict, float]:
+def _ask_one(model: str, prompt: str, jpeg: bytes, timeout: int, kind: str, max_tokens: int = 6000) -> tuple[dict, float]:
     """The endpoint's whole answer and the seconds it took. An answer that is not a JSON object comes back as
     {"unreadable_body": text}. Raises ChatError when no attempt was answered."""
     base, key = endpoint()
@@ -90,6 +97,113 @@ def ask(model: str, prompt: str, jpeg: bytes, timeout: int, kind: str, max_token
         if wait and attempt < ATTEMPTS - 1:
             time.sleep(wait)
     raise ChatError(why or "no reply")
+
+
+SWITCH = "MT_READER_SWITCH"               # the environment variable that names the file; without it every reader is the one asked for
+CLAUDE_AT_ONCE = max(1, int(os.environ.get("MT_CLAUDE_READERS", "14")))
+
+
+def keeps_own_reader(limit: float = 96.0) -> bool:
+    """A group made to use up what is left of the first reader's allowance keeps that reader in spite of SWITCH.
+    MT_READER_WEEK names a file {"used": percent, "at": time} that somebody keeps fresh; a full or an old one says no."""
+    f = os.environ.get("MT_READER_WEEK")
+    if not f:
+        return False
+    try:
+        with open(f) as fh:
+            w = json.load(fh)
+        return float(w["used"]) < limit and time.time() - float(w["at"]) < 1800
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def switched(model: str) -> str:
+    """The reader to use now. The file named by MT_READER_SWITCH holds {"gpt-6.2-sol": "claude:claude-opus-5-6:low"} while the first
+    one's allowance is to be spared. It is read on every call, so a run changes readers without being started again."""
+    try:
+        if keeps_own_reader():
+            return model
+        with open(os.environ[SWITCH]) as fh:
+            return str(json.load(fh).get(model) or model)
+    except (OSError, ValueError, AttributeError, KeyError):
+        return model
+
+
+@contextlib.contextmanager
+def _turn():
+    """One of CLAUDE_AT_ONCE places on this machine: each call is a program of its own and takes memory."""
+    d = os.path.join(tempfile.gettempdir(), "mt-claude-readers")
+    os.makedirs(d, exist_ok=True)
+    while True:
+        for i in range(CLAUDE_AT_ONCE):
+            fh = open(os.path.join(d, str(i)), "w")
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                fh.close()
+                continue
+            try:
+                yield
+            finally:
+                fh.close()
+            return
+        time.sleep(0.3)
+
+
+def _ask_claude(name: str, prompt: str, jpeg: bytes, timeout: int, kind: str) -> tuple[dict, float]:
+    """The same question through the `claude` command line (its own login and allowance). `name` is claude:MODEL:EFFORT.
+    No tools, no session kept. The answer comes back in the endpoint's shape."""
+    _, model, effort = (name.split(":") + ["low"])[:3]
+    msg = {"type": "user", "message": {"role": "user", "content": [
+        {"type": "text", "text": prompt},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}}]}}
+    cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model, "--effort", effort,
+           "--system-prompt", "You check pictures of comic pages closely and answer in exactly the form asked for.",
+           "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "local", "--no-session-persistence"]
+    why = ""
+    for attempt in range(3):
+        with _turn():
+            t0 = time.time()
+            try:
+                r = subprocess.run(cmd, input=json.dumps(msg) + "\n", capture_output=True, text=True, timeout=max(timeout, 180), cwd=tempfile.gettempdir(),
+                                   env={**os.environ, "DISABLE_PROMPT_CACHING": "1"})
+            except subprocess.TimeoutExpired:
+                why = f"no answer in {max(timeout, 180)} s"
+                log_call(kind, model, round(time.time() - t0, 1), answered=False, why=why)
+                continue
+        seconds, end = round(time.time() - t0, 1), None
+        for line in r.stdout.splitlines():
+            with contextlib.suppress(ValueError):
+                d = json.loads(line)
+                if isinstance(d, dict) and d.get("type") == "result":
+                    end = d
+        if end and not end.get("is_error") and end.get("result"):
+            u = end.get("usage") or {}
+            usage = {"prompt_tokens": sum(u.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
+                     "completion_tokens": u.get("output_tokens") or 0, "usd": end.get("total_cost_usd")}
+            log_call(kind, model, seconds, usage)
+            return {"choices": [{"message": {"content": end["result"]}}], "usage": usage}, seconds
+        why = str((end or {}).get("result") or r.stderr or "no answer")[:300].replace("\n", " ")
+        time.sleep(4 * (attempt + 1))
+    raise ChatError(f"{model}: {why}")
+
+
+def ask(model: str, prompt: str, jpeg: bytes, timeout: int, kind: str, max_tokens: int = 6000) -> tuple[dict, float]:
+    """`_ask_one`, with the sibling model when the asked one is overloaded or no longer served (HTTP 503). One
+    model has answered nothing for an hour while its sibling, on the same login, took a second."""
+    prompt = way.words(prompt)
+    model = switched(model)
+    if model.startswith("claude:"):
+        return _ask_claude(model, prompt, jpeg, timeout, kind)
+    use = STAND_IN[model] if model in _BUSY else model
+    try:
+        return _ask_one(use, prompt, jpeg, timeout, kind, max_tokens)
+    except ChatError as e:
+        if use != model or model not in STAND_IN or not str(e).startswith("HTTP 503"):
+            raise
+        _BUSY.add(model)                                    # for the rest of this command
+        print(f"  {model} is not answering: {STAND_IN[model]} reads instead")
+        return _ask_one(STAND_IN[model], prompt, jpeg, timeout, kind, max_tokens)
 
 
 def text_of(reply: dict) -> str:

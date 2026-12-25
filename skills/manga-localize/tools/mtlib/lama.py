@@ -7,7 +7,7 @@ reach for, and it is far better at this than a general image-editing model,
 which redraws the area instead of continuing it.
 
 The model is a single TorchScript file, downloaded once to
-~/.cache/manga-localize/ (override with MT_LAMA_MODEL=/path/to/model.pt).
+~/.cache/manga-localize/ (another folder: MT_CACHE; one model file: MT_LAMA_MODEL=/path/to/model.pt).
 Only pixels under the mask are replaced; everything else stays byte-identical.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ SHA256 = {
     "big-lama": "7ba7aa7ac37a4d41fdbbeba3a2af7ead18058552997e3a3cd1a3b2210c9e6b4c",
     "manga-lama": "479d3afdcb7ed2fd944ed4ebcc39ca45b33491f0f2e43eb1000bd623cfb41823",
 }
-CACHE = os.path.expanduser("~/.cache/manga-localize")
+CACHE = os.path.expanduser(os.environ.get("MT_CACHE") or "~/.cache/manga-localize")
 _LOADED: dict = {}
 
 
@@ -74,18 +74,53 @@ def model_path(name: str) -> str:
     return path
 
 
-def _load(name: str):
-    try:
-        import torch
-    except ImportError:
-        die("LaMa inpainting needs PyTorch: pip install torch")
-    if name not in _LOADED:
-        dev = "cuda" if torch.cuda.is_available() else "cpu"
-        # MPS lacks some ops this graph uses; CPU is fast enough for page crops
+def _devices() -> list:
+    """Where the network can run here, best first. An NVIDIA or Apple GPU does a crop in a second or two; the processor takes ten
+    times as long. MT_LAMA_DEVICE names one of cuda, mps, cpu and leaves out the rest (the processor always stays, last)."""
+    import torch
+    have = ["cuda"] if torch.cuda.is_available() else ["mps"] if torch.backends.mps.is_available() else []
+    want = os.environ.get("MT_LAMA_DEVICE", "").lower()
+    return [d for d in have if not want or d == want] + ["cpu"]
+
+
+def unreadable() -> str:
+    """Why the torch installed here cannot read the model, or "". The model is a TorchScript file; torch 2.16 took out what reads it."""
+    import torch
+    return "" if hasattr(torch.jit, "load") else f'torch {torch.__version__} can no longer read the model (torch.jit.load is gone since 2.16): pip install "torch<2.16"'
+
+
+def _load(name: str, dev: str):
+    import torch
+    if why := unreadable():
+        die(why)
+    if (name, dev) not in _LOADED:
+        _LOADED.clear()                                  # one copy of the network in memory
         model = torch.jit.load(model_path(name), map_location=dev)
         model.eval()
-        _LOADED[name] = (model, dev)
-    return _LOADED[name]
+        _LOADED[name, dev] = model
+    return _LOADED[name, dev]
+
+
+def _run(model, it, mt, dev: str):
+    """The network's answer for one crop. On a processor its last layer (a 7 x 7 kernel over 64 channels at full size) is worked out
+    in strips: in one piece PyTorch unfolds all of it first, 12 GB for each megapixel of the crop. The numbers are the same."""
+    import torch
+    if dev != "cpu":
+        return model(it, mt)
+    try:
+        blocks = [b for _, b in model.model.generator.model.named_children()]
+        last = blocks[-2]
+        assert last.original_name == "Conv2d" and last.weight.shape[-1] == 7 and blocks[-3].original_name == "ReflectionPad2d"
+        hole = torch.where(mt > 0.5, 1.0, mt)
+        x = (torch.cat([it * (1 - hole), hole], 1),)
+        for b in blocks[:-2]:
+            x = torch.relu(x[0]) if b.original_name == "ReLU" else b(*x)      # one ReLU is shared: only its first place in the file can be called
+            x = x if isinstance(x, tuple) else (x,)
+        x, rows = x[0], x[0].shape[2] - 6
+        y = torch.cat([last(x[:, :, a:min(rows, a + 64) + 6]) for a in range(0, rows, 64)], 2)
+        return hole * blocks[-1](y) + (1 - hole) * it
+    except (AttributeError, AssertionError, RuntimeError, IndexError):      # a network built another way: run whole
+        return model(it, mt)
 
 
 LAST_WHERE = "locally"                                 # where the last restore ran: for the line cmd_restore prints
@@ -125,8 +160,10 @@ def _place(out: np.ndarray, box, m: np.ndarray, res: np.ndarray, sc: float) -> N
         if float(np.abs(sub[..., 0].astype(np.int16) - sub[..., 2].astype(np.int16)).mean()) < 4:
             # a levelled black-and-white page: ink is black, paper white, edges sharp; a resized fill is soft,
             # so its mid-greys go back toward black and white (colour pages are left as they come)
+            # (the curve is stretched so that white stays 255: left at 252, an erased effect showed as a pale grey ghost)
             g = res.mean(2, keepdims=True) / 255.0
-            res = res * ((1.0 / (1.0 + np.exp(-(g - 0.5) * 9.0))) / np.maximum(g, 1e-3))
+            low = 1.0 / (1.0 + np.exp(4.5))
+            res = res * (((1.0 / (1.0 + np.exp(-(g - 0.5) * 9.0)) - low) / (1.0 - 2.0 * low)) / np.maximum(g, 1e-3))
         res = res.clip(0, 255).round().astype(np.uint8)
     # soft seam just inside the mask; nothing outside the mask changes
     a = cv2.GaussianBlur(m.astype(np.float32), (0, 0), 0.8)
@@ -465,6 +502,12 @@ def lama_inpaint(img: np.ndarray, mask: np.ndarray, name: str = "manga-lama", pa
     out = img.copy()
     if not mask.any():
         return out
+    if name == "manga-lama":                             # a smooth ground is carried on, not invented: the network leaves a tint and a ghost there
+        from . import ground
+        out, mask, places = ground.carry_on(out, mask)
+        if not mask.any():
+            LAST_WHERE = "- no, not with it: all of it is smooth ground, carried on from its rim"
+            return out
     areas = _areas(mask, pad)
     # A run's pinned backend holds even if a page agent replaces this module's functions from a wrapper script of
     # its own to keep the restore on the machine: the real ones are used.
@@ -520,23 +563,43 @@ def lama_inpaint(img: np.ndarray, mask: np.ndarray, name: str = "manga-lama", pa
             torch.set_num_threads(max(1, min(4, (os.cpu_count() or 4) // 2)))
         except Exception:  # noqa: BLE001
             pass
-        model, dev = _load(name)
-        cap = float(pol.get("local_max_px") or os.environ.get("MT_LAMA_MAX_PX", "1200000"))     # memory grows with the crop
-        for x0, y0, x1, y1, m in areas:
-            sub, sm, sc = _shrink(out[y0:y1, x0:x1], m, cap)
-            ph, pw = (-sub.shape[0]) % 8, (-sub.shape[1]) % 8
-            sub_p = np.pad(sub, ((0, ph), (0, pw), (0, 0)), mode="symmetric")
-            m_p = np.pad(sm, ((0, ph), (0, pw)), mode="symmetric")
-            it = torch.from_numpy(sub_p.astype(np.float32) / 255.0).permute(2, 0, 1)[None].to(dev)
-            mt = torch.from_numpy(m_p.astype(np.float32))[None, None].to(dev)
-            with torch.no_grad():
-                res = model(it, mt)[0].permute(1, 2, 0).cpu().numpy()
-            res = (res * 255.0).clip(0, 255).round().astype(np.uint8)[: sub.shape[0], : sub.shape[1]]
-            _place(out, (x0, y0, x1, y1), m, res, sc)
+        small = float(pol.get("local_max_px") or os.environ.get("MT_LAMA_MAX_PX", "1200000"))     # memory grows with the crop
+        done = 0
+        for dev in _devices():
+            # A GPU has room for more (MT_LAMA_GPU_MAX_PX), but larger is not plainly better: of the areas compared by eye, some hatching came
+            # back sharper at 1.2 million pixels and a wide hole over fine hatching came back grey and soft, where 0.6 million kept the strokes.
+            cap = small if dev == "cpu" else float(os.environ.get("MT_LAMA_GPU_MAX_PX") or small)
+            try:
+                model = _load(name, dev)
+                for x0, y0, x1, y1, m in areas[done:]:
+                    sub, sm, sc = _shrink(out[y0:y1, x0:x1], m, cap)
+                    ph, pw = (-sub.shape[0]) % 8, (-sub.shape[1]) % 8
+                    sub_p = np.pad(sub, ((0, ph), (0, pw), (0, 0)), mode="symmetric")
+                    m_p = np.pad(sm, ((0, ph), (0, pw)), mode="symmetric")
+                    it = torch.from_numpy(sub_p.astype(np.float32) / 255.0).permute(2, 0, 1)[None].to(dev)
+                    mt = torch.from_numpy(m_p.astype(np.float32))[None, None].to(dev)
+                    with torch.inference_mode():
+                        res = _run(model, it, mt, dev)[0].permute(1, 2, 0).cpu().numpy()
+                    if not np.isfinite(res).all():
+                        raise RuntimeError("the result has undefined numbers in it")
+                    res = (res * 255.0).clip(0, 255).round().astype(np.uint8)[: sub.shape[0], : sub.shape[1]]
+                    _place(out, (x0, y0, x1, y1), m, res, sc)
+                    done += 1
+                    if dev == "mps":
+                        torch.mps.empty_cache()             # the next crop has another shape: what this one kept is no use to it
+                LAST_WHERE = "locally" + ("" if dev == "cpu" else f" on the GPU ({dev})")
+                break
+            except (RuntimeError, NotImplementedError) as e:
+                if dev == "cpu":
+                    raise
+                print(f"(the GPU could not do it, the processor takes over: {type(e).__name__}: {str(e)[:120]})")
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)                # released even when the model fails to load or run
         lock.close()
     return out
+
+
+BUSY = 0.55      # share of lines in the ground beside the lettering from which the network was seen to leave murk
 
 
 def cmd_restore(a) -> None:
@@ -573,6 +636,24 @@ def cmd_restore(a) -> None:
                           "with a margin) and restore again FROM source.png with the union of all masks, then re-composite the effects with --reuse (free).")
     except Exception:  # noqa: BLE001
         pass
+    from . import redraw
+    if a.model == "redraw":
+        reach = redraw.shadow_reach(img, m)
+        if reach:
+            m = dilate(m, reach)
+            print(f"the lettering has a soft shadow or glow of its own, {reach} px wide: it is drawn again too. Take the page as it comes; if only the strokes are pasted back from it, the shadow stays behind as a dark smudge")
+        tag = "redraw-" + os.path.splitext(os.path.basename(a.out))[0]
+        pages = redraw.redraw(img, m, a.work, tag, a.behind, a.reuse, a.n)
+        for v, out in enumerate(pages):
+            path = a.out if len(pages) == 1 else "%s.v%d%s" % (os.path.splitext(a.out)[0], v + 1, os.path.splitext(a.out)[1])
+            save_rgb(out, path)
+            print(f"-> {path}")
+        print("LOOK at it beside the source at 2x: lines should run through where the lettering was, and nothing that was not there should have come in. Look too for the old letters' shapes: now and then a box or a stem of one comes back as dark lines; then take the other picture, or ask again.")
+        return
+    share, thick = redraw.busy(img, m)
+    if share > BUSY and thick > 3:
+        print(f"NOTE: the lettering stands on dense line art ({share:.0%} of the ground beside it is lines). This network leaves murk there. Look at the "
+              "result at 2x; if lines stop or smear, do not mend it by hand: `restore --model redraw` with the same mask, from the same picture, has the image model carry the drawing on.")
     out = lama_inpaint(img, m, a.model, a.pad)
     save_rgb(out, a.out)
     changed = int((np.abs(out.astype(np.int16) - img.astype(np.int16)).max(axis=2) > 0)[~m].sum())

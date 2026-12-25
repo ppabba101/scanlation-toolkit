@@ -135,6 +135,35 @@ def main() -> None:
         mid = (BOARDS["post"][0][1] + BOARDS["post"][3][1]) / 2
         check((ys.mean() < mid) == (first_end == "top"), f"turn {t}: the text starts at the {first_end} of the post")
 
+    over = surface.turn(np.asarray(BOARDS["wall"], float), 2)                # a paper lying upside down in the drawing
+    for m in (0, 0.04, 1, 3):
+        q = surface.inset(over, m) if m else over
+        check(abs(surface.describe(q)["baseline_angle"]) > 100, f"a margin of {m} leaves upside-down text upside down")
+
+    x_ = np.arange(300, 1101, 100)
+    top = [[int(x), int(900 - 150 * np.sin((x - 300) / 800 * np.pi))] for x in x_]            # a strip that arches
+    bent = {"top": top, "bottom": [[x, y + 90] for x, y in top]}
+    for name, q in (("as drawn", bent), ("on its head", {"top": bent["bottom"][::-1], "bottom": bent["top"][::-1]})):
+        out, ink, rep = letter(d, [{"id": "a", "text": "HIIIIIIIIIIIIIIIIIIII", "quad": q, "font": "sign", "stretch": True, "max_stretch": 9, "surface_margin": 6}], "bent" + name[:2])
+        band = np.zeros(ink.shape, np.uint8)
+        cv2.fillPoly(band, [np.array(bent["top"] + bent["bottom"][::-1], np.int32)], 1)
+        check(rep["a"]["surface"]["bent"] and float((ink & (band == 0)).sum()) / max(1, ink.sum()) < 0.01, f"bent strip {name}: the letters stay between its edges")
+        mid, end = (np.nonzero(ink[:, a:b].any(1))[0].mean() for a, b in ((660, 740), (320, 400)))
+        check(end - mid > 80, f"bent strip {name}: the line arches with it ({end - mid:.0f}px)")
+
+    like = np.zeros(ink.shape, np.uint8)                                        # source letters along the arch, and along a straight strip
+    level = np.zeros(ink.shape, np.uint8)
+    for x in range(310, 1080, 45):
+        y = int(900 - 150 * np.sin((x + 15 - 300) / 800 * np.pi))
+        cv2.rectangle(like, (x, y + 15), (x + 30, y + 72), 255, 5)
+        cv2.rectangle(level, (x, 900), (x + 30, 957), 255, 5)
+    Image.fromarray(like).save(os.path.join(d, "arch.png"))
+    Image.fromarray(level).save(os.path.join(d, "level.png"))
+    for mask, want in (("arch.png", True), ("level.png", False)):
+        out, ink, rep = letter(d, [{"id": "a", "text": "HIIIIIIIIIIIIIIIIIIII", "quad": "auto", "like": mask, "font": "sign", "stretch": True, "max_stretch": 9}], "found" + mask[:2])
+        mid, end = (np.nonzero(ink[:, a:b].any(1))[0].mean() for a, b in ((660, 740), (330, 400)))
+        check(rep["a"]["surface"]["bent"] == want and (end - mid > 80) == want, f"{mask}: a bend is read off the source's own letters: {want} ({end - mid:.0f}px)")
+
     print("6. warnings that must fire")
     out, ink, rep = letter(d, [{"id": "f", "text": "KUROHAMA", "like": "pillar.text.png", "font": "sign", "shape": {"box": [1030, 170, 1245, 970]}},
                                {"id": "t", "text": "Kurohama Municipal Academy", "caps": False, "quad": BOARDS["pillar"], "stack": False, "font": "sign"},

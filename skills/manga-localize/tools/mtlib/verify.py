@@ -76,6 +76,21 @@ def _lettering_mask(path: str, shape) -> np.ndarray:
     return m
 
 
+def sharpness(gs: np.ndarray, gf: np.ndarray, glyph: np.ndarray | None = None, block: int = 64) -> float:
+    """How sharp the final's line art is beside the source's, as the median over the inked blocks: 1.0 = the same pixels.
+    A script that enlarges the whole page, draws on it and shrinks it again softens every line of it (0.2-0.6 on the four
+    pages it was found on), and no other measure here sees that. Blocks that hold the old lettering (`glyph`) are left out: it is
+    meant to go, and on a page that is mostly lettering its removal would read as softening."""
+    old = None if glyph is None else cv2.dilate(glyph.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    r = []
+    for y in range(0, gs.shape[0] - block, block):
+        for x in range(0, gs.shape[1] - block, block):
+            s = gs[y:y + block, x:x + block]
+            if s.std() > 40 and (old is None or not old[y:y + block, x:x + block].any()):
+                r.append(cv2.Laplacian(gf[y:y + block, x:x + block], cv2.CV_32F).std() / max(cv2.Laplacian(s, cv2.CV_32F).std(), 1e-3))
+    return float(np.median(r)) if len(r) >= 8 else 1.0
+
+
 def cmd_check(a) -> None:
     """Two failures a clean diff cannot see, measured.
 
@@ -85,13 +100,15 @@ def cmd_check(a) -> None:
                light in the final: lines, hatching or tone that got whited out.
     """
     src, fin = load_rgb(a.source), load_rgb(a.final)
-    if src.shape != fin.shape:
+    same_size = src.shape == fin.shape
+    if not same_size:
         fin = cv2.resize(fin, (src.shape[1], src.shape[0]), interpolation=cv2.INTER_AREA)
     gs, gf = cv2.cvtColor(src, cv2.COLOR_RGB2GRAY), cv2.cvtColor(fin, cv2.COLOR_RGB2GRAY)
     shape = gs.shape
     glyph = np.zeros(shape, bool)
     for p in a.glyph:
         glyph |= load_mask(p, shape)
+    sharp = round(sharpness(gs, gf, glyph), 3) if same_size else None      # a 2x final is shrunk here, so it cannot be judged
     from .common import blanket_parts
     for bbox, area, ink in blanket_parts(gs, glyph):
         print(f"WARNING: a --glyph mask covers a solid area {bbox} ({area} px), only {round(100 * ink)}% of it lettering ink. "
@@ -200,12 +217,18 @@ def cmd_check(a) -> None:
     for name, m in (("residue", residue), ("lost_art", lost)):
         if m.any():
             n, labels, stats, _ = cv2.connectedComponentsWithStats(dilate(m, 3).astype(np.uint8), connectivity=8)
+            held = np.bincount(labels[m], minlength=n)
             blobs = sorted(([int(stats[i, 0]), int(stats[i, 1]), int(stats[i, 0] + stats[i, 2]), int(stats[i, 1] + stats[i, 3]),
-                             int((m & (labels == i)).sum())] for i in range(1, n)), key=lambda b: -b[4])
+                             int(held[i])] for i in range(1, n)), key=lambda b: -b[4])
             res[f"{name}_blobs"] = [{"bbox": b[:4], "px": b[4]} for b in blobs[:10]]
     worst = max([b["px"] for n_ in ("residue", "lost_art") for b in res.get(f"{n_}_blobs", [])] or [0])
     res["largest_blob_px"] = worst
     ok = res["residue_px"] <= a.max_residue and res["lost_art_px"] <= a.max_lost and worst < a.max_blob and not blank
+    res["sharpness"] = sharp
+    if sharp is not None and sharp < 0.9:
+        ok = False
+        print(f"WHOLE PAGE SOFTENED: its lines are {sharp:.0%} as sharp as the source's. A script resized or re-saved the whole page. "
+              "Start again from source.png and change only the pixels under the lettering.")
     res["ok"] = ok
     print(f"old lettering left behind: {res['residue_px']} px   original art whited out: {res['lost_art_px']} px   "
           f"blank where art should continue: {len(blank)} region(s)   -> {'OK' if ok else 'FAIL'}")
@@ -303,7 +326,7 @@ def describe_style(st: dict, k: float = 1.0) -> str:
         how = f"solid {'white' if st['light_on_dark'] else 'black'} strokes about {sw:.0f} px thick"
     ends = "strokes taper to sharp points like blades; do not round them or even them out" if st["even"] < 0.78 else "strokes keep an even width"
     return (f"Measured on the original: the effect spans about {st['w'] * k:.0f} x {st['h'] * k:.0f} px in this picture; {how}; {ends}. "
-            f"Match these: do not draw the strokes heavier or the letters rounder or tidier than the original.")
+            f"Match these: strokes as heavy as the original's, neither fatter nor thinner, and letters no rounder or tidier.")
 
 
 def cmd_sfxstyle(a) -> None:
@@ -335,13 +358,27 @@ def cmd_sfxstyle(a) -> None:
         faults.append(f"FILL CHANGED: the source's letters are {src['fill']} inside, the result's are {new['fill']}")
     if src["even"] < 0.78 and new["even"] > src["even"] + 0.2:
         faults.append(f"STROKES EVENED OUT: the source's strokes taper to points ({src['even']}), the result's keep an even width ({new['even']})")
+    from . import motion
+    ls, lf = load_mask(a.glyph, gs.shape), load_mask(a.letters, gf.shape)
+    way, got = motion.measure(load_rgb(a.source), ls), motion.measure(load_rgb(a.final), lf)
+    if motion.smeared(way, src["h"]) and motion.missing(way, got) > 0.6 * way["length"]:
+        faults.append(f"SHARPER than the source, which is {motion.words(way)}. Type takes that key. A drawn effect takes this, three seconds and no paid call: "
+                      f"mt blur {a.source} --mask {a.glyph} --page {a.final} --letters {a.letters} --out {a.final}")
+    from . import inkcolour
+    cs, cf = inkcolour.measure(load_rgb(a.source), ls), inkcolour.measure(load_rgb(a.final), lf)
+    if inkcolour.off(cs, cf):
+        faults.append(f"COLOUR OFF: {inkcolour.differs(cs, cf)}. No new drawing is needed: "
+                      f"mt recolour {a.source} --mask {a.glyph} --page {a.final} --letters {a.letters} --out {a.final}")
     print(f"source: {src['w']}x{src['h']}px, {src['style']} (ink fills {src['solid']:.0%} of its silhouette), strokes {src['stroke']}px")
     print(f"result: {new['w']}x{new['h']}px, {new['style']} (ink fills {new['solid']:.0%} of its silhouette), strokes {new['stroke']}px")
+    if "fades" in cs:
+        print(f"the original's {inkcolour.words(cs)}: see that the English fades the same way")
     for f in faults:
         print("  " + f)
-    print("-> " + ("MATCHES in size, fill and stroke weight" if not faults else f"{len(faults)} difference(s) from the source"))
+    print("-> " + ("MATCHES in size, fill, stroke weight and colour" if not faults else f"{len(faults)} difference(s) from the source"))
     if a.json:
-        write_json({"source": src, "result": new, "faults": faults}, a.json)
+        write_json({"source": src, "result": new, "faults": faults,
+                    "of": {k: os.path.abspath(getattr(a, k)) for k in ("source", "final", "glyph", "letters")}}, a.json)
     if faults:
         raise SystemExit(1)
 
@@ -363,6 +400,14 @@ def cmd_sfxdescribe(a) -> None:
     print(f"source: {st['w']}x{st['h']}px, {st['style']}, inside: {st['fill']}, strokes {st['stroke']}px, evenness {st['even']}"
           + (f"   (the model receives the crop at {k:.2f}x)" if a.box else ""))
     print(describe_style(st, k))
+    from . import inkcolour, motion
+    ink = inkcolour.words(inkcolour.measure(img, load_mask(a.glyph, gs.shape)))
+    if ink:
+        print(f"Colours, measured: {ink}. Give the codes in the request: \"ivory\" or \"bone\" for a white rim comes back cream.")
+    way = motion.measure(img, load_mask(a.glyph, gs.shape))
+    if motion.smeared(way, st["h"]):
+        print(f"It is {motion.words(way)}. Have the letters drawn SHARP, on a plate that is clean already, and smear them afterwards with `mt blur`:"
+              " asked for motion blur, an image model draws brush streaks.")
     # The numbers have been wrong exactly where it mattered: white needles crossing a black
     # figure measured "solid black", and the prompt written from that came back black twice.
     # So the tool also puts the effect in front of the agent at 6x and asks the questions a

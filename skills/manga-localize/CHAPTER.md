@@ -66,7 +66,7 @@ two ways, stutters written two ways and a register that drifted.
 ## What the tools check and what they cannot
 
 - `diff --allow`: nothing changed outside the declared masks. Trustworthy.
-- `sfxstyle`: size, fill, stroke weight, tapered or even, against the source. Run it on
+- `sfxstyle`: size, fill, stroke weight, tapered or even, colour, against the source. Run it on
   every effect.
 - `letter`: flags TOO SMALL, OFF-CENTRE and NOT LETTERED. Fix by rewording or
   hyphenating, not by accepting.

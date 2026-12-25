@@ -64,6 +64,12 @@ as a list of questions):
   2024 model, 214 pages) found that a short running summary helped and that longer
   context did not; that is a reason to keep this small, not proof that it works here.
 
+### Two keys for the whole series
+
+`conventions` (a text or a list) holds what goes for every page's wording: how names and forms of address are done, what stays untranslated, how a running joke works.
+`this_chapter` holds the same for the chapter in hand. Both go to whoever writes the English and to the letterers. What was decided about the look belongs in
+`series.md`, which the writer, the letterers and the readers all get.
+
 ### The cast sheet
 
 A `characters` entry may carry typed fields beside its name. They are where the things

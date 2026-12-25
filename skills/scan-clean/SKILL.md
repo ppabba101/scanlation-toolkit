@@ -97,6 +97,10 @@ page at a time:
   is kept (`background_is_print`). Less tinted is fine: covers are on better stock. Flat tinted pages get light
   smoothing only, or pale lettering on the tint is eroded.
 
+**Solid black is a range, not a value.** With the black point a fixed step above the ink, JPEG noise and mottled print
+came out of the network as white pinpricks in black hair. It is now measured on each page from the areas that are
+dark all round (the holes of a dark tone are not). `--black-margin` sets a fixed step instead.
+
 **The cleaner checks its own result against the scan.** After levelling, any page where a dark area came out
 light or a light one dark is redone against a plain constant white (`raw_check`, the `fallback` field). A
 broken page is not something to fix one at a time: it should not come out of the cleaner at all.
@@ -169,6 +173,9 @@ only washed-out blacks, grain or low resolution earn any processing.
 
 ## Known limits
 
+- A small, strongly compressed JPEG keeps some fine dots along its lines at 200% zoom: the network takes the noise
+  beside a line for tone. We tried smoothing that noise first, with a filter and with a network. What removed it
+  also damaged screentone, and at reading size the versions could not be told apart, so it stays.
 - Fine fold lines and hatching thinner than a pixel in the scan come out dashed; that is the scan's resolution.
 - A pale screentone on a grainy page can keep small white gaps where its dots fade into the grain.
 - Wash illustrations keep their paper grain (they are left on the gentler path on purpose).

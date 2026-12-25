@@ -25,6 +25,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from .common import nz
+
 # Interiors that share less than this are a rounding difference at an outline, not a balloon in common.
 SLIVER_PX = 40
 SLIVER_SHARE = 0.01
@@ -35,7 +37,7 @@ NECK_MAX = 0.75
 
 
 def _bbox(m: np.ndarray):
-    ys, xs = np.nonzero(m)
+    ys, xs = nz(m)
     if not len(ys):
         return None
     return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
@@ -99,7 +101,7 @@ def _cut(shape: np.ndarray, seeds: dict) -> dict | None:
     d = cv2.distanceTransform(shape.astype(np.uint8), cv2.DIST_L2, 5)
     at = {}
     for k, t in seeds.items():
-        ys, xs = np.nonzero(t & shape)
+        ys, xs = nz(t & shape)
         if not len(ys):
             return None
         i = int(np.argmax(d[ys, xs]))
@@ -138,6 +140,135 @@ def _cut(shape: np.ndarray, seeds: dict) -> dict | None:
     return {"sides": sides, "neck_px": int(round(2 * hi)), "lobe_px": int(round(2 * lobe_r)), "at": middle}
 
 
+# The seam between two balloons drawn overlapping runs from one inward corner of the joined outline to the other. An outline's
+# inwardness at a point is the share of a disc round it that lies inside the shape, less one half: 0 on a straight edge, below 0
+# on a round one, 0.1 to 0.4 in the corner where two ovals meet.
+SEAM_IN = 0.15           # inwardness of the two ends together from which a chord is a seam
+SEAM_ONE = 0.13          # or of the better end alone, when the chord is also clearly shorter than the lobes are wide
+SEAM_WRONG = 0.3         # the most of a source text that may lie over the seam (columns of Japanese interlock)
+
+
+def inwardness(shape: np.ndarray, r: int) -> np.ndarray:
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)).astype(np.float32)
+    return cv2.filter2D(shape.astype(np.float32), -1, k / k.sum(), borderType=cv2.BORDER_CONSTANT) - 0.5
+
+
+def _seam(shape: np.ndarray, seeds: dict) -> dict | None:
+    """Cut a shape once along the straight seam between two overlapping balloons in it: the chord from one inward corner of the
+    outline to another that keeps every text on one side. Returns None when no chord ends in such corners; otherwise as `_cut`,
+    with "seam": [[x, y], [x, y]]."""
+    area = float(shape.sum())
+    if area < 400 or len(seeds) < 2:
+        return None
+    f = max(1.0, (area / 40000.0) ** 0.5)                 # worked out on a balloon about 200 px across
+    h, w = shape.shape
+    small = cv2.resize(shape.astype(np.uint8), (max(8, int(w / f)), max(8, int(h / f))), interpolation=cv2.INTER_AREA if f > 1 else cv2.INTER_NEAREST) > 0
+    small = np.pad(small, 3)
+    D = float(small.sum()) ** 0.5
+    # tails, burst spikes and nicks are not lobes: they are smoothed away before corners are looked for
+    r0 = max(1, int(round(0.03 * D)))
+    disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r0 + 1, 2 * r0 + 1))
+    even = cv2.morphologyEx(cv2.morphologyEx(small.astype(np.uint8), cv2.MORPH_OPEN, disc), cv2.MORPH_CLOSE, disc) > 0
+    n, lab, st, _ = cv2.connectedComponentsWithStats(even.astype(np.uint8), connectivity=4)
+    if n < 2:
+        return None
+    even = lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    cs, _ = cv2.findContours(even.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    c = max(cs, key=len)[:, 0, :]
+    if len(c) < 40:
+        return None
+    inw = (inwardness(even, max(3, int(round(0.09 * D)))) + inwardness(even, max(4, int(round(0.15 * D))))) / 2
+    v = inw[c[:, 1], c[:, 0]]
+    step = max(1, len(c) // 220)
+    # the ends that may be corners: local peaks of inwardness, and a coarse sample of the rest for the far end of a one-corner seam
+    wide = max(2, len(c) // 60)
+    ring = np.concatenate([v[-wide:], v, v[:wide]])
+    peak = np.array([v[i] >= ring[i:i + 2 * wide + 1].max() - 1e-9 for i in range(len(c))]) & (v > 0.03)
+    ends = np.unique(np.concatenate([np.nonzero(peak)[0], np.arange(0, len(c), step)]))
+    P, V = c[ends].astype(float), v[ends]
+    corner = np.nonzero(V > 0.05)[0]
+    if not len(corner):
+        return None
+    pts = {}
+    for k_, t in seeds.items():
+        ys, xs = np.nonzero(t & shape)
+        if not len(ys):
+            return None
+        pick = np.linspace(0, len(ys) - 1, min(160, len(ys))).astype(int)
+        pts[k_] = np.column_stack([xs[pick] / f + 3, ys[pick] / f + 3])
+    ids = list(seeds)
+    best = None
+    far = np.arange(len(P))
+    for i in corner:
+        a = P[i]
+        b = P[far]
+        d = b - a
+        L = np.hypot(d[:, 0], d[:, 1])
+        ok = (L > 0.12 * D) & ((V[far] <= V[i]))          # each pair once, from its deeper end
+        if not ok.any():
+            continue
+        t_ = np.linspace(0.06, 0.94, 24)
+        xs = np.clip(np.round(a[0] + d[:, :1] * t_).astype(int), 0, even.shape[1] - 1)
+        ys = np.clip(np.round(a[1] + d[:, 1:] * t_).astype(int), 0, even.shape[0] - 1)
+        ok &= small[ys, xs].mean(1) > 0.95                # inside the balloon all the way
+        # and carried on past its ends it leaves the balloon: a chord across a dent of the rim parts nothing
+        past = np.concatenate([-np.linspace(0.06, 0.6, 14), np.linspace(0.06, 0.6, 14)])
+        reach = past[None] * D / np.maximum(L, 1)[:, None] + (past > 0)[None]
+        xs = np.round(a[0] + d[:, :1] * reach).astype(int)
+        ys = np.round(a[1] + d[:, 1:] * reach).astype(int)
+        within = (xs >= 0) & (ys >= 0) & (xs < even.shape[1]) & (ys < even.shape[0])
+        out = (even[np.clip(ys, 0, even.shape[0] - 1), np.clip(xs, 0, even.shape[1] - 1)] & within).mean(1)
+        ok &= out < 0.3
+        left = np.stack([((d[:, :1] * (pts[k_][:, 1] - a[1]) - d[:, 1:] * (pts[k_][:, 0] - a[0])) > 0).mean(1) for k_ in ids])
+        wrong = np.minimum(left, 1 - left).max(0)
+        side = left > 0.5
+        ok &= side.any(0) & ~side.all(0) & (wrong <= SEAM_WRONG)
+        both = np.clip(V[i], None, 0.3) + np.clip(V[far], -0.1, 0.3)
+        cost = L / D - 1.6 * both + 2.0 * wrong + 1.5 * out
+        cost = np.where(ok, cost, 1e9)
+        j = int(np.argmin(cost))
+        if cost[j] < 1e8 and (best is None or cost[j] < best[0]):
+            best = (float(cost[j]), a, b[j], float(V[i]), float(V[far[j]]), float(L[j]), side[:, j], float(wrong[j]))
+    if best is None:
+        return None
+    _, a, b, va, vb, L, side, wrong = best
+    a, b = ((q - 3) * f for q in (a, b))
+    yy, xx = np.mgrid[0:h, 0:w]
+    u = (b - a) / max(1.0, float(np.hypot(*(b - a))))
+    on = (u[0] * (yy - a[1]) - u[1] * (xx - a[0])) > 0
+    # what the seam parts, and no more: a spike of one lobe that reaches past the endless line stays with its own lobe
+    along = (xx - a[0]) * u[0] + (yy - a[1]) * u[1]
+    wall = (np.abs(u[0] * (yy - a[1]) - u[1] * (xx - a[0])) <= 1.0) & (along > -0.08 * L * f - 3) & (along < 1.08 * L * f + 3)
+    _, lab = cv2.connectedComponents((shape & ~wall).astype(np.uint8), connectivity=4)
+    cores = np.zeros(shape.shape, np.int32)
+    for half, name in ((on, 1), (~on, 2)):
+        count = np.bincount(lab[shape & ~wall & half], minlength=1)
+        count[0] = 0
+        if not count.any():
+            return None
+        cores[lab == int(count.argmax())] = name
+    if not (cores == 1).any() or not (cores == 2).any():
+        return None                                       # the two halves hang together round the seam: it parts nothing
+    grown = _grow(cores, shape)
+    sides = [(grown == 1, [k_ for k_, s_ in zip(ids, side) if s_]), (grown == 2, [k_ for k_, s_ in zip(ids, side) if not s_])]
+    if ids[0] in sides[1][1]:                                # told in the order the texts are read
+        sides.reverse()
+    # how wide each lobe is along the seam's own direction: a seam is a waist when it is shorter than both
+    span = []
+    for m, _ in sides:
+        ys, xs = np.nonzero(m)
+        if len(ys) < 0.06 * area:
+            return None
+        q = xs * u[0] + ys * u[1]
+        span.append(float(np.percentile(q, 99) - np.percentile(q, 1)))
+    length = L * f
+    if not ((va + vb >= SEAM_IN and vb > 0.04) or (va >= SEAM_ONE and vb > -0.04 and length <= 0.8 * min(span))):
+        return None
+    mid = (a + b) / 2
+    return {"sides": sides, "neck_px": int(round(length)), "lobe_px": int(round(min(span))), "at": (int(mid[0]), int(mid[1])),
+            "seam": [[int(round(q[0])), int(round(q[1]))] for q in (a, b)], "corners": [round(va, 2), round(vb, 2)], "over": round(wrong, 3)}
+
+
 def _nearest_text(shape: np.ndarray, own: dict, texts: dict) -> dict:
     """No neck to cut at: each region keeps the part of its own interior nearest its own lettering."""
     ids = list(texts)
@@ -152,6 +283,30 @@ def _nearest_text(shape: np.ndarray, own: dict, texts: dict) -> dict:
             part = labp == int(np.bincount(hit[hit > 0]).argmax())
         out[k] = part
     return out
+
+
+def halves(shapes: list, texts: list) -> tuple[list, bool]:
+    """Each text's part of the balloon it shares, from the shapes a job already holds: the shapes joined, then parted at the seam. Returns
+    (the parts, whether there was a seam). Without one the shapes stand, a pixel claimed twice going to the text nearest to it."""
+    whole = np.any(shapes, axis=0)
+    whole = cv2.morphologyEx(whole.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)) > 0
+    x0, y0, x1, y1 = _bbox(whole)
+    crop = (slice(max(0, y0 - 2), y1 + 2), slice(max(0, x0 - 2), x1 + 2))
+    out = [np.zeros(whole.shape, bool) for _ in shapes]
+
+    def part(m, ids) -> bool:
+        if len(ids) == 1:
+            out[ids[0]][crop] = m
+            return True
+        got = _seam(m, {i: texts[i][crop] for i in ids})
+        return bool(got) and all([part(q, k) for q, k in got["sides"]])
+
+    if all(t.any() for t in texts) and part(whole[crop], list(range(len(shapes)))):
+        return out, True
+    if sum(int(m.sum()) for m in shapes) <= 1.03 * int(whole.sum()) or not all(t.any() for t in texts):
+        return list(shapes), False
+    near = np.stack([cv2.distanceTransform((~t).astype(np.uint8), cv2.DIST_L2, 3) for t in texts]).argmin(0)
+    return [m & (near == i) for i, m in enumerate(shapes)], False
 
 
 def split_shared(g: np.ndarray, found: dict) -> tuple[list[dict], dict]:
@@ -240,7 +395,8 @@ def split_shared(g: np.ndarray, found: dict) -> tuple[list[dict], dict]:
             if len(members) == 1:
                 put(members[0], shape)
                 return [list(members)]
-            cut = _cut(shape, {k: texts[k][crop] for k in members})
+            marks_ = {k: texts[k][crop] for k in members}
+            cut = _seam(shape, marks_) or _cut(shape, marks_)
             if cut is None:
                 known = [k for k in members if k in ids]
                 if len(known) == 1 and shape is not whole:
@@ -265,6 +421,7 @@ def split_shared(g: np.ndarray, found: dict) -> tuple[list[dict], dict]:
                     findings.append({"kind": "joined", "sides": [list(ki), list(kj)], "overlap_px": int(over.sum()),
                                      "overlap_wh": [ob[2] - ob[0], ob[3] - ob[1]], "neck_px": cut["neck_px"],
                                      "lobe_px": cut["lobe_px"], "at": [int(at[0]) + x0, int(at[1]) + y0],
+                                     **({"seam": [[q[0] + x0, q[1] + y0] for q in cut["seam"]]} if cut.get("seam") else {}),
                                      "no_balloon_of_its_own": [k for k in list(ki) + list(kj) if k in lost]})
             leaves = []
             for mask, ks in sides:
@@ -295,6 +452,52 @@ def lines(findings: list[dict]) -> list[str]:
         how = (f"their interiors ran into each other ({f['overlap_px']} px shared, {w}x{h} px across)" if f["overlap_px"] else
                f"no balloon was found for {' '.join(lost)} alone and its lettering lies inside the other's interior")
         out.append(f"  {a} + {b}   JOINED BALLOON: {how}. "
-                   f"Cut at the neck, {f['neck_px']} px wide against lobes {f['lobe_px']} px wide, near ({f['at'][0]},{f['at'][1]}): "
-                   f"each region has its own lobe. Look at the cut in the preview, and set the lobes' lines at ONE size.")
+                   + (f"Cut along the seam between its two inward corners, {f['seam'][0]} to {f['seam'][1]}: " if f.get("seam") else
+                      f"Cut at the neck, {f['neck_px']} px wide against lobes {f['lobe_px']} px wide, near ({f['at'][0]},{f['at'][1]}): ")
+                   + "each region has its own half, and `letter` sets the halves together, at one size, each in the middle of its own.")
     return out
+
+
+def two_texts(shape: np.ndarray, text: np.ndarray) -> dict | None:
+    """Was ONE region given the lettering of both halves of a two-part balloon? Its columns are parted at their widest gap, sideways or down, and the
+    parts kept only when the balloon has a seam that runs between them. Returns {"boxes": [first, second], "seam"} or None. A question for whoever
+    reads the page, not a verdict: one sentence may run through both halves."""
+    b = _bbox(text)
+    if b is None or not shape.any():
+        return None
+    x0, y0, x1, y1 = _bbox(shape | text)
+    s_, t = shape[y0:y1, x0:x1], text[y0:y1, x0:x1] & shape[y0:y1, x0:x1]
+    if t.sum() < 60:
+        return None
+    cols = np.diff(np.flatnonzero(np.diff(np.concatenate(([0], t.any(0).astype(np.int8), [0])))))[::2]
+    char = float(np.median(cols[cols >= 0.45 * cols.max()]))              # a column of Japanese is one character wide
+    best = None
+    for axis in (0, 1):                                      # parted sideways (between columns), then down
+        on = np.nonzero(t.any(axis))[0]
+        gap = np.diff(on)
+        for j in np.argsort(-gap)[:3]:
+            if gap[j] < 4:
+                break
+            at = int(on[j]) + 1
+            one, two = t.copy(), t.copy()
+            if axis == 0:
+                one[:, at:], two[:, :at] = False, False
+            else:
+                one[at:], two[:at] = False, False
+            if min(one.sum(), two.sum()) < 0.12 * t.sum():
+                continue
+            # a second text starts lower or higher than the first; the columns of one text start level. Parted downwards, each part is a block of its
+            # own and not the end of a column.
+            a_, b_ = _bbox(one), _bbox(two)
+            if (abs(a_[1] - b_[1]) < 0.5 * char) if axis == 0 else (gap[j] < 0.8 * char and min(a_[2] - a_[0], b_[2] - b_[0]) < 1.6 * char):
+                continue
+            got = _seam(s_, {"1": one, "2": two})
+            if got is None or sum(got.get("corners") or (0, 0)) < 2 * SEAM_IN or min(got.get("corners") or (0,)) < 0.08:
+                continue
+            side = {ks[0]: m for m, ks in got["sides"]}
+            over = max(float((one & ~side["1"]).sum()) / one.sum(), float((two & ~side["2"]).sum()) / two.sum())
+            if over <= 0.06 and (best is None or over < best[0]):
+                boxes = [[v[0] + x0, v[1] + y0, v[2] + x0, v[3] + y0] for v in (_bbox(one), _bbox(two))]
+                boxes = boxes[::-1] if axis == 0 else boxes          # read from the right
+                best = (over, boxes, [[p_[0] + x0, p_[1] + y0] for p_ in got["seam"]])
+    return {"boxes": best[1], "seam": best[2]} if best else None

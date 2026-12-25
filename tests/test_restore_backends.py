@@ -1,4 +1,5 @@
 """The restore step's backend chain, with a stand-in worker (no model, no GPU, no paid call)."""
+import argparse
 import io
 import json
 import os
@@ -235,3 +236,21 @@ def test_the_modal_cap_reads_the_bill_on_a_machine_with_no_cache_folder_yet(tmp_
     broken.write_text("#!/bin/sh\necho boom >&2\nexit 3\n")
     broken.chmod(0o755)
     assert lama.modal_budget_ok("other", str(broken)) is False, "an unreadable bill is not a safe one"
+
+
+def test_a_torch_that_cannot_read_the_model_is_named_before_the_first_page(monkeypatch, capsys):
+    """A newcomer's `pip install torch` brought 2.16, which no longer has torch.jit.load. `mt doctor` said ok, and every restore
+    of the run ended in an AttributeError."""
+    torch = pytest.importorskip("torch")
+    from mtlib import doctor, lama
+    monkeypatch.delattr(torch.jit, "load")
+    monkeypatch.setenv("MT_RESTORE_BACKEND", "local")
+    monkeypatch.setattr(lama, "_LOADED", {})
+    with pytest.raises(SystemExit):
+        lama._load("manga-lama", "cpu")
+    try:
+        doctor.cmd_doctor(argparse.Namespace(image_model="", read_model=""))
+    except SystemExit:
+        pass
+    out = capsys.readouterr().out
+    assert any("local: torch" in x and "torch<2.16" in x for x in out.splitlines()), out

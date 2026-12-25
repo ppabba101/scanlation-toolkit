@@ -61,7 +61,8 @@ reported as unchecked.
      (reading aids, trailing dots, the last small character); `balloon_box` if it has one
    - `ja`, `text` (the English you would letter; dots and marks only: leave it empty),
      `speaker`, `style` (a key of `styles.json`); for a sign, `surface`: `level`,
-     `turned` or `perspective`
+     `turned` or `perspective`, and `way_up` when the writing does not stand upright in the
+     drawing (on its head, tops to the right, tops to the left) or its line bends
    - under `effects`, each sound effect: `id`, `box`, `ja`, `text`, `meaning`, each
      part's box in `parts` when it is drawn in pieces, `fill` (solid black / hollow
      white / tone-filled / see-through / white on dark), `strokes` (thickness, tapered

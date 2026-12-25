@@ -52,8 +52,9 @@ one at a time (20-30 s each; the endpoint is shared with other agents).
    zoom (solid / hollow white / tone-filled / see-through / white on dark), how its
    strokes are built (thickness, tapered or even, single or bundled, the path they take); cut
    by a page or panel edge or not; repeats of which other effect). Every sign and every
-   piece of lettering on an object also says whether its surface is level, turned or in
-   perspective (judged at 3x, or measured with `./mt quad source.png --mask …`). Count effects per
+   piece of lettering on an object also says which way up it stands in the drawing (a
+   newspaper on the ground may lie on its head, and then so does its English), whether its
+   line bends, and whether its surface is level, turned or in perspective (judged at 3x, or measured with `./mt quad source.png --mask …`). Count effects per
    panel and re-look at any action panel with none. There is no "left as art,
    uncertain" entry: a drawn shape in open space that is not plainly part of a figure
    or object (a loop, a bar, a hook beside a moving limb, a row of marks) is lettering
@@ -79,6 +80,9 @@ one at a time (20-30 s each; the endpoint is shared with other agents).
    effects), one union, one `restore`. Look at the plate at 2x. If anything is left or
    a patch is mush, the mask was wrong: fix the mask and restore again FROM THE
    PRE-RESTORE IMAGE with the full union. Never restore the plate a second time.
+   Lettering that stood on dense line art (rubble, leaves, hatching, a crowd) comes back
+   as murk however good the mask is: `restore --model redraw` with the same mask has the
+   image model carry the drawing on. Try it before any mending by hand.
 5. **Effects:** one `edit` each, source crop as style reference. For every effect run
    `mt sfxdescribe`, OPEN the 6x view it saves and answer its four questions from the
    picture (the measurement has been wrong on fill), then write the prompt from

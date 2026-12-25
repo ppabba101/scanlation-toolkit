@@ -142,7 +142,7 @@ def test_the_three_reader_commands_all_go_through_it(ep, tmp_path, capsys):
     ep.content = json.dumps([{"ch": c, "box": [20 + 30 * i, 20, 45 + 30 * i, 60]} for i, c in enumerate("BOOM")])
     ep.script += ["slow", "ok"]                                     # readback: the same
     read.cmd_readback(argparse.Namespace(image=str(d / "final.png"), inventory=None, effect=["BOOM@60,560,260,740"], model="reader-x", pad=0.15,
-                                         timeout=0.3, out=str(d / "work" / "readback.json")))
+                                         timeout=0.3, out=str(d / "work" / "readback.json"), source=str(d / "source.png")))
     assert json.load(open(d / "work" / "readback.json"))["effects"][0]["verdict"] == "OK"
     ep.content = json.dumps({"findings": []})
     ep.script += ["slow", "ok"]                                     # the translation check: the same

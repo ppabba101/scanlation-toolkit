@@ -102,8 +102,9 @@ def test_two_blocks_that_lie_on_each_other_are_reported_with_the_place(tmp_path)
     regions = [{"id": "b1", "text": "HELLO THERE, HOW ARE YOU?", "shape": shape(1)}, {"id": "b2", "text": "I AM QUITE WELL.", "shape": shape(1)},
                {"id": "b3", "text": "FINE DAY.", "shape": shape(3)}]
     r, got = lint(page(tmp_path, regions))
-    assert r.returncode == 1 and [(f["code"], f["region"], f["level"]) for f in got] == [("text-overlap", "b1", "error")], r.stdout
-    f = got[0]
+    # (b2 also stands outside the balloon the page has under its own name: a finding of its own)
+    f, = [f for f in got if f["code"] == "text-overlap"]
+    assert r.returncode == 1 and (f["region"], f["level"]) == ("b1", "error"), r.stdout
     x0, y0, x1, y1 = f["box"]
     assert f["measure"]["other"] == "b2" and f["measure"]["px"] > 200 and 60 < x0 < x1 < 340 and 60 < y0 < y1 < 240
     assert "text-overlap" in r.stdout and "b2" in r.stdout
@@ -118,7 +119,7 @@ def test_a_sound_effect_set_in_type_may_lie_over_dialogue(tmp_path):
 
 def test_lettering_that_passes_its_balloons_outline_is_reported(tmp_path):
     """The job fits the line to a box wider than the balloon; the interior mask under masks/ is the balloon."""
-    regions = [{"id": "b1", "text": "THIS LINE IS FAR TOO LONG FOR THE BALLOON IT SITS IN", "shape": {"box": [30, 80, 370, 220]}}, CLEAN[1]]
+    regions = [{"id": "b1", "text": "THIS LINE IS FAR TOO LONG FOR THE BALLOON IT SITS IN", "shape": {"box": [0, 70, 390, 230]}}, CLEAN[1]]
     r, got = lint(page(tmp_path, regions))
     assert r.returncode == 1 and [(f["code"], f["region"]) for f in got] == [("crosses-outline", "b1")], r.stdout
     assert got[0]["measure"]["outside_px"] > 50 and got[0]["measure"]["clearance"] == 0 and "outside" in got[0]["reason"]
@@ -247,7 +248,7 @@ def test_a_name_broken_once_is_a_question_when_one_line_would_be_undersized(tmp_
 
 
 def test_without_the_layer_the_cleaned_page_is_used_and_a_stale_layer_is_refused(tmp_path):
-    regions = [{"id": "b1", "text": "THIS LINE IS FAR TOO LONG FOR THE BALLOON IT SITS IN", "shape": {"box": [30, 80, 370, 220]}}, CLEAN[1]]
+    regions = [{"id": "b1", "text": "THIS LINE IS FAR TOO LONG FOR THE BALLOON IT SITS IN", "shape": {"box": [0, 70, 390, 230]}}, CLEAN[1]]
     d = page(tmp_path, regions)
     os.remove(d / "work" / "letters.png")
     r, got = lint(d)

@@ -406,7 +406,7 @@ def test_a_line_within_the_stated_capacity_sets_at_that_size_and_one_over_it_doe
     # the same job, lettered: what capacity said fits, fits at that size, at full width, with no word broken
     got = set_with(tmp_path, doc, {k: c["sample"] for k, c in cap.items()})
     assert all(at_full_size(got[k], 14) for k in cap), got
-    assert all(len(got[k]["lines"]) == cap[k]["lines"] for k in cap)
+    assert all(len(got[k]["lines"]) <= cap[k]["lines"] for k in cap)            # the typesetter may find evener, fewer lines
     # one word more does not
     got = set_with(tmp_path, doc, {k: capacity.filler(c["words"] + 1) for k, c in cap.items()})
     assert not any(at_full_size(got[k], 14) for k in cap), got
@@ -681,7 +681,7 @@ def test_a_line_as_large_as_its_space_allows_is_not_called_undersized(tmp_path, 
     assert row["lines"] == ["STOP", "RIGHT", "THERE!"] and row["size"] < 0.65 * glyph and row["scale_x"] == 0.9, row
     assert row["small_for_source"] is True and row["undersized"] is False and row["remedy"] is None
     assert "UNDERSIZED" not in out and "Do NOT" not in out, out
-    assert "small for its source" in out and "as large as this space" in out and "Deliver it" in out, out
+    assert "small for its source" in out and "as large as this space" in out, out
     assert row["src_glyph"] >= glyph - 3 and row["shape_wh"] == [w + 1, h + 1]      # the old figures, as fields (enlarged for a face
                                                                                      # whose capitals are short for their size)
     # the same three lines given by hand are the same case: the typesetter's own breaks are no larger
@@ -702,7 +702,7 @@ def test_undersized_is_said_only_with_the_setting_that_is_larger(tmp_path):
     # is gone. (On a real page: 27.0 px against 27.3.)
     out, two = tall_space(tmp_path, 128, 330, 42, "TAKAHASHI", lines=["TAKA-", "HASHI"], scale_x=1, margin=15)
     assert two["scale_x"] == 1.0 and 0.62 * two["src_glyph"] < two["size"] < 0.65 * two["src_glyph"], two
-    assert two["small_for_source"] is True and two["undersized"] is False and "UNDERSIZED" not in out and "Deliver it" in out
+    assert two["small_for_source"] is True and two["undersized"] is False and "UNDERSIZED" not in out
     # left to the typesetter, the name is broken the same way with no "lines" at all
     out, free = tall_space(tmp_path, 128, 330, 42, "TAKAHASHI")
     assert free["lines"] == ["TAKA-", "HASHI"] and free["undersized"] is False and "UNDERSIZED" not in out

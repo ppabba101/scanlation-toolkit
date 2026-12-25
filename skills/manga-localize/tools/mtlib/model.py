@@ -71,6 +71,16 @@ def _dotenv() -> dict[str, str]:
     return seen
 
 
+def settings() -> None:
+    """The MT_* settings of the `.env` files into the environment, where the commands look for their defaults; what the
+    environment says already stands. The address and its key stay out: `endpoint` weighs those as pairs."""
+    for k, v in _dotenv().items():
+        if k.startswith("MT_") and not k.startswith("MT_IMAGE_") and v:
+            os.environ.setdefault(k, v)
+    if v := _dotenv().get("MT_IMAGE_MODEL"):
+        os.environ.setdefault("MT_IMAGE_MODEL", v)
+
+
 def endpoint() -> tuple[str, str]:
     files = _dotenv()
     env = dict(files)
@@ -84,10 +94,10 @@ def endpoint() -> tuple[str, str]:
                 return src[b].rstrip("/"), src[k]
     for b, k in pairs:
         if env.get(k):
-            if not env.get(b):                          # a key with no address: say where the crops are about to go
-                print(f"(no {b} is set: model calls go to https://api.openai.com/v1 with {k}; "
-                      "set MT_IMAGE_BASE_URL and MT_IMAGE_API_KEY to send them elsewhere)", file=sys.stderr)
-            return (env.get(b) or "https://api.openai.com/v1").rstrip("/"), env[k]
+            if not env.get(b):      # a key with no address used to go to the public, paid API with only a warning; spending is never a default
+                die(f"{k} is set but {b} is not, so nothing says where model calls may go. Set {b} beside it (your gateway, or "
+                    "https://api.openai.com/v1 to use the public API and pay for it), in the environment or in a `.env` above the working folder")
+            return env[b].rstrip("/"), env[k]
     die("no image endpoint: set MT_IMAGE_BASE_URL and MT_IMAGE_API_KEY (or LLM_*/OPENAI_*)")
     return "", ""
 
@@ -370,6 +380,80 @@ def composite_letters(page: np.ndarray, result_crop: np.ndarray, box, seed_full:
     return out, full, comps, halo_px + fill_px
 
 
+def outline_reach(body: np.ndarray, dark: np.ndarray, most: int = 14) -> int | None:
+    """How wide the outline round these bodies is, in px, or None when it has no even edge (frayed brushwork, or black ground that runs
+    on). Read from the rings round the bodies: an outline is dark all along, and one step past its edge only the art behind is."""
+    off = cv2.distanceTransform((~body).astype(np.uint8), cv2.DIST_L2, 5)
+    f = []
+    for k in range(most + 5):
+        ring = (off > k) & (off <= k + 1)
+        if ring.sum() < 40:
+            return None
+        f.append(float(dark[ring].mean()))
+    top = max(f[1:4])
+    for k in range(2, most):
+        ground = float(np.median(f[k + 2:k + 5]))
+        if top - ground >= 0.35 and f[k] < (top + ground) / 2:
+            return k if f[max(1, k - 2)] - f[min(k + 1, len(f) - 1)] >= 0.6 * (top - ground) else None      # it ends within three pixels
+    return None
+
+
+def weld(body: np.ndarray, dark: np.ndarray) -> np.ndarray:
+    """The fine lines a model draws where two slabs of ONE letter meet, as a mask to paint white. Asked for letters "built from
+    flat slabs" it draws every slab with its own edge, and an O comes back as a ring of tiles. What parts two letters is a line as
+    thick as the outline; a joint is much finer than that and runs across the whole stroke (two letters that touch at a corner do so
+    over a short piece only). Where the outline is
+    itself a hairline the two cannot be told apart and nothing is closed."""
+    E = lambda n: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (n, n))
+    gaps = (cv2.morphologyEx(body.astype(np.uint8), cv2.MORPH_CLOSE, E(5)) > 0) & ~body
+    out = np.zeros_like(body)
+    if not gaps.any():
+        return out
+    off = cv2.distanceTransform((~body).astype(np.uint8), cv2.DIST_L2, 5)
+    clear, line = ~dilate(gaps, 4), 0                           # how thick this lettering's outline is: how far out from a body it stays dark
+    while line < 8:
+        ring = (off > line) & (off <= line + 1) & clear
+        if ring.sum() < 20 or dark[ring].mean() < 0.5:
+            break
+        line += 1
+    if line < 3:
+        return out
+    n, lab, st, _ = cv2.connectedComponentsWithStats(gaps.astype(np.uint8), connectivity=8)
+    _, slab = cv2.connectedComponents(body.astype(np.uint8), connectivity=4)
+    deep = cv2.distanceTransform(body.astype(np.uint8), cv2.DIST_L2, 5)
+    fine = coarse = 0.0
+    for i in range(1, n):
+        x, y, w, h = (int(v) for v in st[i][:4])
+        if max(w, h) < 6:
+            continue
+        near = (slice(max(0, y - 4), y + h + 4), slice(max(0, x - 4), x + w + 4))
+        c, here = lab[near] == i, slab[near]
+        ks = [k for k in np.unique(here[dilate(c, 2)]) if k]
+        # each stretch of the line by the two slabs it runs between: where two letters touch, a joint often runs into the touch
+        away = np.stack([cv2.distanceTransform((here != k).astype(np.uint8), cv2.DIST_L2, 5) for k in ks] or [np.zeros(c.shape, np.float32)])
+        rank = np.argsort(away, 0)
+        one, two = rank[0], rank[1] if len(ks) > 1 else rank[0]
+        pair = np.where(c, np.minimum(one, two) * len(ks) + np.maximum(one, two) + 1, 0)
+        for q in np.unique(pair[c]):
+            m = pair == q
+            ys, xs = np.nonzero(m)
+            long = float(np.hypot(np.ptp(ys) + 1, np.ptp(xs) + 1))
+            half = [float(deep[slab == ks[j]].max()) for j in divmod(int(q) - 1, len(ks))] if ks else [0.0]
+            if long < 6 or min(half) < 7 or (len(set(half)) > 1 and long < 1.5 * min(half)):
+                continue                                        # thin pen strokes, or a touch: shorter than most of the stroke's width
+            wide = float((off[near][m] > 1.5).mean())           # none in a line of one or two pixels, a third in one of three
+            if wide > 0.45:
+                continue
+            fine, coarse = (fine + long, coarse) if wide <= 0.2 else (fine, coarse + long)
+            out[near] |= m
+    if fine <= 2 * coarse or fine < 4 * line:                   # drawn as planks on purpose, each with a real outline: all stay
+        return np.zeros_like(body)
+    if out.any():                                               # and the nick each joint leaves in the letter's edge
+        more = cv2.morphologyEx((body | out).astype(np.uint8), cv2.MORPH_CLOSE, E(7)) > 0
+        out |= more & dilate(out, 2) & ~body
+    return out
+
+
 def composite_hollow(page: np.ndarray, result_crop: np.ndarray, box, hull_full: np.ndarray, src_crop: np.ndarray,
                      p: dict, keep: set[int], drop: set[int]):
     """Hollow lettering (white body inside a dark outline), found body-first.
@@ -464,10 +548,22 @@ def composite_hollow(page: np.ndarray, result_crop: np.ndarray, box, hull_full: 
     for c in comps:
         if c["kept"]:
             body |= lab == c["label"]
+    if p.get("weld", True):
+        joints = weld(body, dark)
+        if excl is not None:
+            joints &= ~excl
+        body |= joints
+        p["welded"] = int(joints.sum())
     # outline: the model's dark pixels round a body. Within 4 px of a body anything dark counts;
     # further out (to `band`) only ink that is NEW, so a neighbour's old strokes are never taken.
     src_dark = cv2.cvtColor(src_crop, cv2.COLOR_RGB2GRAY) < 120
     cand = dark & (dilate(body, 4) | (dilate(body, p["band"]) & ~src_dark))
+    # An even outline is taken at its own width, whatever was behind it. Cut at 4 px over old ink and at `band` elsewhere, a
+    # smooth 6 px line came out torn along its edge, and a heavier one thin.
+    reach = outline_reach(body, dark) if p.get("even", True) else None
+    if reach:
+        cand = dark & (cv2.distanceTransform((~body).astype(np.uint8), cv2.DIST_L2, 5) <= reach + 0.5)
+        p["reach"] = reach
     if excl is not None:
         cand &= ~excl
     n2, lab2 = cv2.connectedComponents(cand.astype(np.uint8), connectivity=8)
@@ -675,6 +771,71 @@ def composite(page: np.ndarray, result_crop: np.ndarray, box, editable: np.ndarr
     return out, full
 
 
+def composite_changed(page: np.ndarray, crop: np.ndarray, result_crop: np.ndarray, box, editable: np.ndarray,
+                      low: float = 5, high: float = 16, seed: float = 40, exact: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """For colour art: everything the model changed, whole, with its soft edge, and nothing else.
+
+    The other rules take what lies under a mask or what is darker than the page. A glowing, graded letter is neither, and English letters do not stand
+    where the source's strokes stood: cut out along those, a good CRASH! came back in slices. Here the model's picture is compared with what it was shown.
+    A place that differs plainly inside the mask pulls in all the change that hangs together with it (removed source strokes, new letters, their glow),
+    also past the mask's edge. `exact` is for two pictures that are equal wherever nothing was drawn (over.py): no grain to allow for, so the cut is close. Grain and compression noise are smoothed before comparing, so the art between and around the letters stays the page's own."""
+    x0, y0, x1, y1 = box
+    soft = lambda a, sigma: cv2.GaussianBlur(a, (0, 0), sigma)  # noqa: E731
+    orig, res = crop.astype(np.float32), result_crop.astype(np.float32)
+    ed = editable[y0:y1, x0:x1]
+    if (~ed).mean() > 0.05:                                       # the model's small drift in colour, measured where it had nothing to do
+        res = np.clip(res - np.median((soft(res, 6) - soft(orig, 6))[~ed], axis=0), 0, 255)
+    # a redrawn outline sits up to a pixel beside the old one: only what no neighbour of the place explains is a change
+    was, now, near = soft(orig, 0.6 if exact else 1.6), soft(res, 0.6 if exact else 1.6), np.ones((3, 3), np.uint8)
+    beyond = np.maximum(now - cv2.dilate(was, near), cv2.erode(was, near) - now).clip(0).max(axis=2)
+    apart = np.abs(now - was).max(axis=2)
+    d = np.where(dilate(beyond > low, 3), apart, 0)
+    n, lab = cv2.connectedComponents((d > low).astype(np.uint8))
+    keep = np.zeros(n, bool)
+    keep[np.unique(lab[(beyond > seed) & ed])] = True
+    keep[0] = False
+    region = keep[lab]
+    region &= dilate(region & (beyond > high), 14)                   # a glow ends near its letter; redrawn grain and cloth farther off hang on by a thread
+    body = cv2.morphologyEx(((d > high) & region).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((1, 1) if exact else (5, 5), np.uint8)).astype(np.float32)
+    alpha = np.maximum(soft((np.clip((d - low) / (high - low), 0, 1) * region).astype(np.float32), 0.5 if exact else 1.2), body)
+    if not exact:                                                 # the last, faint reach of the old word's glow: left behind, it is a shadow of that word on an even ground
+        rim = dilate(region & (beyond > high), 9)
+        alpha = np.maximum(alpha, soft((np.clip((apart - 1.5) / 5, 0, 1) * rim).astype(np.float32), 1.2) * rim)
+    alpha[alpha < 0.02] = 0
+    if not exact:                                                 # the model gives an even ground back a shade off, not everywhere alike: take the shade from the untouched page close by
+        still = (~dilate(alpha > 0, 2) & (apart < 16)).astype(np.float32)
+        shade = np.zeros_like(res)
+        for reach in (60, 18):                                    # the middle of a large word has untouched page only far off; near one, the near counts
+            weight = soft(still, reach)
+            here = soft((orig - res) * still[..., None], reach) / np.maximum(weight, 1e-3)[..., None]
+            shade += (here - shade) * np.clip(weight / 0.1, 0, 1)[..., None]
+        res = np.clip(res + np.clip(shade, -14, 14), 0, 255)
+        now = soft(res, 1.6)
+    out = page.copy()
+    a3 = alpha[..., None]
+    new = (page[y0:y1, x0:x1] * (1 - a3) + res * a3).round().clip(0, 255).astype(np.uint8)
+    # bare paper and plain black: the model returns them a step or two off, and the old word shows as a ghost. The page's own colour goes there
+    touched = dilate(alpha > 0, 7)
+    for c in [] if exact else flat_grounds(crop):
+        plain = touched & (np.abs(now - c).max(axis=2) <= 5)
+        new[plain] = c.astype(np.uint8)
+        alpha[plain] = 1
+    out[y0:y1, x0:x1] = new
+    full = np.zeros(page.shape[:2], bool)
+    full[y0:y1, x0:x1] = alpha > 0
+    return out, full
+
+
+def flat_grounds(crop: np.ndarray, share: float = 0.03) -> list:
+    """Colours that cover at least that share of the crop in areas without any grain, as paper, gutters and plain black do."""
+    k = np.ones((7, 7), np.uint8)
+    even = (cv2.dilate(crop, k) == cv2.erode(crop, k)).all(axis=2)
+    if even.mean() < share:
+        return []
+    cols, n = np.unique(crop[even].reshape(-1, 3), axis=0, return_counts=True)
+    return [c.astype(np.float32) for c, m in zip(cols, n) if m >= share * even.size]
+
+
 def footprint(mask: np.ndarray):
     ys, xs = np.nonzero(mask)
     return (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1) if len(xs) else None
@@ -734,6 +895,71 @@ def grow_to_source(page: np.ndarray, out: np.ndarray, letters: np.ndarray, targe
     return new, full, s, f"{lw}x{lh} -> {int(round(lw * s))}x{int(round(lh * s))}"
 
 
+_TAIL = (r"(leg|stroke|tail|foot|arm|end|stem|bar)s? of (the )?(final|last|end|closing)[^.;]{0,60}(stretch|extend|taper|needle|trail|sweep|long|run|elongat|point)"
+         r"|(final|last) (letter|[a-z])\b[^.;]{0,50}(stretch|extend|trail|long thin|needle|elongat|drawn out|long taper)"
+         r"|(ends?|ending|finish\w*|trail\w*) (in|into|with|off) (a|one) (long|thin|tapering|needle|sharp)[^.;]{0,40}(tail|needle|spike|wedge)"
+         r"|long (thin |tapering |tapered )*(tail|spike|wedge)")
+_NOT = r"\b(no|not|never|without|avoid|nor)\b[^.;]{0,60}$"
+
+
+def asks_for_tail(prompt: str) -> str | None:
+    """The words of an effect prompt that ask for a long tail on the English, or None.
+
+    A page shipped two CHEERs whose last R ran on into the long stroke of the Japanese below it: the stroke had been
+    erased, and the prompt asked for it back ("the leg of the final R stretches into a long thin needle point where the
+    wedge ended"), to cover the source's ground. On other pages a tail is the best thing on the page: there the
+    letters fill the length and the last one only ends in a point. So this warns; `readback` judges. Only the requirements
+    are read: before them a prompt describes the source, whose strokes do have tails."""
+    import re
+    i = prompt.lower().find("requirements")
+    if i < 0:
+        return None
+    s = prompt[i:]
+    for m in re.finditer(_TAIL, s, re.I):
+        if not re.search(_NOT, s[max(0, m.start() - 80):m.start()], re.I) and "remove" not in s[max(0, m.start() - 60):m.start()].lower() \
+                and "erase" not in s[max(0, m.start() - 60):m.start()].lower():
+            return m.group(0)
+    return None
+
+
+def wants_white_bodies(prompt: str) -> bool:
+    import re
+    return bool(re.search(r"hollow|white inside|paper[- ]white|white bod|bodies (are |left )?white|inside(s are| is)? (plain |paper |solid |opaque )*white|white (blade|fill)", prompt, re.I))
+
+
+def fill_see_through(page, out, letters, result_crop, box, hull, src_crop, a, lp, drop):
+    """(out, letters, px repaired). White-bodied letters set with `letters` over tone or dark art, made opaque.
+
+    `letters` fills a body only where the outline closes, and over art it does not (2026-12-21: 1 hollow effect in 7 had
+    been set this way). `composite_hollow` finds the same letters from their white bodies; where its bodies are white and
+    the page as lettered is not, its pixels are taken. Nothing is changed when the bodies already are white."""
+    hp = {"white": a.white, "dark": a.ink_thresh, "ring": a.ring, "band": 6, "min_area": max(a.min_area, 60), "thicken": 0, "fatten": 0,
+          "exclude_full": lp.get("exclude_full"), "clip_full": None, "keep_at": None, "drop_at": lp["drop_at"], "body": "white",
+          "edge_white": a.white_edge, "line": a.line}
+    h_out, h_letters, _, _ = composite_hollow(page, result_crop, box, hull, src_crop, hp, set(), set())
+    g = lambda m: cv2.cvtColor(m, cv2.COLOR_RGB2GRAY)
+    white = h_letters & (g(h_out) >= 225)
+    bad = white & (g(out) < 190)
+    n = int(bad.sum())
+    if n < 150 or n < 0.04 * int(white.sum()):
+        return out, letters, 0
+    out = out.copy()
+    out[h_letters] = h_out[h_letters]
+    return out, letters | h_letters, n
+
+
+def _is_box(text: str) -> bool:
+    parts = str(text).split(",")
+    return len(parts) == 4 and all(p.strip().lstrip("-").replace(".", "", 1).isdigit() for p in parts)
+
+
+def asks_for_blur(prompt: str) -> bool:
+    """Does it ask for smeared letters? "no blur", "do not blur" and the blurred ground behind them do not count."""
+    import re
+    return any(not re.search(r"\b(no|not|without|never|don't|keep|preserve|leave)\b[^.;]*$", prompt[:m.start()].lower())
+               for m in re.finditer(r"(?i)\b(motion|speed|brushed motion)[- ]?(blur|shadow|smear)|\b(blurred|smeared) (letters|lettering|strokes|edges)|\bdark outline, softness\b", prompt))
+
+
 def cmd_edit(a) -> None:
     src = load_rgb(a.image)                       # what the model sees
     page = load_rgb(a.onto) if a.onto else src    # what the result is drawn on
@@ -742,7 +968,12 @@ def cmd_edit(a) -> None:
     H, W = page.shape[:2]
     box = parse_box(a.box, page.shape)
     x0, y0, x1, y1 = box
-    editable = load_mask(a.mask, (H, W))
+    if not os.path.exists(a.mask) and _is_box(a.mask):       # a plain box will do for --composite changed
+        editable = np.zeros((H, W), bool)
+        mx0, my0, mx1, my1 = parse_box(a.mask, page.shape)
+        editable[my0:my1, mx0:mx1] = True
+    else:
+        editable = load_mask(a.mask, (H, W))
     if not editable[y0:y1, x0:x1].any():
         die("the mask has no pixels inside --box")
     outside = editable.copy()
@@ -751,11 +982,22 @@ def cmd_edit(a) -> None:
         die("the mask extends outside --box; widen the box so the model sees all of it")
     must = load_mask(a.must, (H, W)) if a.must else None
     prompt = open(a.prompt_file).read().strip() if a.prompt_file else a.prompt
+    looked = None
+    if getattr(a, "look", None):
+        from . import looks
+        looked = looks.reference(a.look, os.path.dirname(os.path.abspath(a.image)))
+        prompt = (prompt or "") + looked[1]
     if not prompt:
         die("give --prompt or --prompt-file")
     # the two prompt faults that cost the most pages, caught before the call is paid for
     low = prompt.lower()
     if a.composite in ("letters", "hollow", "shapes") and not a.reuse:
+        tail = asks_for_tail(prompt)
+        if tail:
+            print(f"NOTE: the prompt asks for a tail on the English: \"{tail}\". It works only one way (looked at on 11 pages): the LETTERS run "
+                  "the whole length of the source's stroke, each a step smaller than the one before, and the last one merely ENDS in a sharp point no "
+                  "longer than its own body. Letters bunched at the top with a bare spike below them read as leftover Japanese. Say so in the prompt; "
+                  "`readback` prints TAIL when it came back the wrong way.")
         if "measured on the original" not in low and "sound effect" in low:      # asides and signs have no stroke mask to measure
             print("WARNING: the prompt has no measured style sentence. Run `mt sfxdescribe` on this effect and paste what it "
                   "prints; prompts that only name a look come back heavier, rounder or with the wrong fill.")
@@ -764,6 +1006,9 @@ def cmd_edit(a) -> None:
                 r"\b(in|into|inside|within|on) the (cleared|empty|blank)( white)? (area|space|spot|balloon)", low):
             print("WARNING: the prompt speaks of a cleared area, but the model is shown the uncleaned image "
                   f"({os.path.basename(a.image)}). It will write beside the Japanese. Say \"replace\" and where, or send the cleaned plate.")
+    if not a.reuse and asks_for_blur(prompt):
+        print("NOTE: the prompt asks for a blur or a smear. An image model answers that with a soft edge all round or with brush streaks, never with letters "
+              "smeared one way. Ask for crisp letters, then `mt blur` gives them the original's smear, measured, in three seconds.")
     cw, ch = x1 - x0, y1 - y0
     rw, rh = request_size(cw, ch, a.target_px)
     crop = src[y0:y1, x0:x1]
@@ -772,9 +1017,9 @@ def cmd_edit(a) -> None:
                          interpolation=cv2.INTER_NEAREST)
     rgba = np.dstack([crop_up, np.where(mask_up > 127, 0, 255).astype(np.uint8)])  # transparent = editable
     images = [_png(crop_up)]
-    for ref in a.ref or []:
+    for ref in [*(a.ref or []), *([looked[0]] if looked else [])]:
         r = load_rgb(ref)
-        if a.ref_box:
+        if a.ref_box and not (looked and ref == looked[0]):
             rx0, ry0, rx1, ry1 = parse_box(a.ref_box, r.shape)
             r = cv2.resize(r[ry0:ry1, rx0:rx1], (rw, rh), interpolation=cv2.INTER_LANCZOS4)
         images.append(_png(r))
@@ -856,9 +1101,22 @@ def cmd_edit(a) -> None:
                         die("--body tone needs --tone-box: a patch of flat dot tone in the source to fill the letters with")
                     tx0, ty0, tx1, ty1 = parse_box(a.tone_box, src.shape)
                     hp["tone_tile"] = cv2.cvtColor(src[ty0:ty1, tx0:tx1], cv2.COLOR_RGB2GRAY)
+                hp["weld"] = not a.no_weld
                 out, letters, comps, halo_px = composite_hollow(page, res_small, box, editable, crop, hp, keep, drop)
+                rec["outline_px"] = hp.get("reach")
+                if hp.get("welded"):
+                    rec["welded_px"] = hp["welded"]
+                    print(f"  JOINTS CLOSED: {hp['welded']} px of fine lines inside the letters, where the model drew each slab with an edge of its own, were painted "
+                          "white. If a line that parts two letters went with them, --no-weld leaves them all.")
             else:
                 out, letters, comps, halo_px = composite_letters(page, res_small, box, editable, lp, keep, drop)
+                if wants_white_bodies(prompt) and not a.no_fill:
+                    out, letters, seen = fill_see_through(page, out, letters, res_small, box, editable, crop, a, lp, drop)
+                    rec["see_through_px"] = seen
+                    if seen:
+                        print(f"  SEE-THROUGH REPAIRED: the prompt asks for white letters, and {seen} px of their bodies had the art or tone behind showing "
+                              "through (over tone or dark art an outline breaks up and `letters` cannot fill it). They were taken from the "
+                              "model's picture as `--composite hollow` does. Look at the preview; for a hollow effect over art use `--composite hollow`.")
             # footprint: the English should cover about what the source effect covered
             fp_line = ""
             lb = footprint(letters)
@@ -900,8 +1158,17 @@ def cmd_edit(a) -> None:
                 print("  WARNING: no lettering found inside the hull — look at the raw reply")
             print(f"  preview (kept green, dropped red) -> {prev}\n  letters mask -> {letters_path}\n  -> {out_path}")
         else:
-            out, taken = composite(page, res_small, box, editable, a.composite, must, a.diff_thresh, a.diff_grow,
-                                   a.feather, lp)
+            if a.composite == "changed":
+                out, taken = composite_changed(page, crop, res_small, box, editable)
+                edge = np.abs(out[y0:y1, x0:x1].astype(np.int16) - page[y0:y1, x0:x1]).max(axis=2) > 40
+                edge[2:-2, 2:-2] = False
+                if not taken.any():
+                    print("  WARNING: the model changed nothing inside the mask: look at the raw reply")
+                elif edge.any():
+                    print("  WARNING: the change reaches the edge of --box: the word may be cut there. Widen the box and run again")
+            else:
+                out, taken = composite(page, res_small, box, editable, a.composite, must, a.diff_thresh, a.diff_grow,
+                                       a.feather, lp)
             changed_outside = int((np.abs(out.astype(np.int16) - page.astype(np.int16)).max(axis=2) > 0)[~editable].sum())
             rec.update({"pixels_taken": int(taken.sum()), "editable_pixels": int(editable.sum()),
                         "changed_outside_mask": changed_outside})

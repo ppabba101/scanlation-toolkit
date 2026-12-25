@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL_URL = "https://github.com/Sanster/models/releases/download/AnimeMangaInpainting/anime-manga-big-lama.pt"
 MODEL_SHA256 = "479d3afdcb7ed2fd944ed4ebcc39ca45b33491f0f2e43eb1000bd623cfb41823"   # a TorchScript file is code: only this one is installed
-CACHE = os.path.expanduser("~/.cache/manga-localize")
+CACHE = os.path.expanduser(os.environ.get("MT_CACHE") or "~/.cache/manga-localize")
 LOCK = threading.Lock()                                 # one crop batch on the device at a time
 STATE = {}
 
@@ -62,13 +62,15 @@ def load(path):
         import torch
         from PIL import Image  # noqa: F401
     except ImportError as e:
-        raise SystemExit(f"the restore worker needs torch, numpy and pillow ({e}): pip install torch numpy pillow")
+        raise SystemExit(f"the restore worker needs torch, numpy and pillow ({e}): pip install \"torch<2.16\" numpy pillow")
     if not path:
         path = os.path.join(CACHE, "manga-lama.pt")
         if not os.path.exists(path):
             print(f"downloading the model (about 200 MB, once) -> {path}", flush=True)
             fetch(MODEL_URL, path, MODEL_SHA256)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
+    if not hasattr(torch.jit, "load"):
+        raise SystemExit(f"torch {torch.__version__} can no longer read the model (torch.jit.load is gone since 2.16): pip install \"torch<2.16\"")
     model = torch.jit.load(path, map_location=dev)
     model.eval()
     STATE.update(model=model, dev=dev, path=path)

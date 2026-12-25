@@ -1,13 +1,19 @@
 <!--
 DECISIONS FOR THIS SERIES, made once so that twenty agents working apart do not each make them differently.
 
-How this file works: the runner adds it to every page agent's brief, leaving out everything inside comment marks
-like these. So the questions below cost nothing until you answer them. Write each decision as a plain line or two
+How this file works: whoever writes the chapter's English, letters the pages or looks at the finished ones gets it,
+without everything inside comment marks like these. So the questions below cost nothing until you answer them. Write each decision as a plain line or two
 UNDER its comment, outside the marks; skip what does not apply. A file with nothing outside comments adds nothing
 to the brief. Keep it short: every line here is read by every agent on every group of pages.
 
-Nothing checks finished pages against these decisions yet. They are instructions, and you see whether they were
-followed when you review.
+The examples are Japanese. For a Korean comic the same questions are about -ssi, -nim, hyung, oppa, noona, unni, seonbae,
+ajusshi and court titles, polite and plain speech, the spelling of names (Kim Dokja or Kim Dok-ja), won; for a Chinese one about
+-ge, -jie, shixiong, shifu, sect ranks, names in pinyin. A comic set in an invented Europe or an old empire wants its titles
+settled first (Your Majesty, Your Highness, Lady, Duke), each for one rank only.
+
+Worth writing down after a look at the whole chapter, because an agent with ten pages cannot see it: what the chapter's joke or
+turn is; what stays as drawn and why; what lies over what (a balloon that hides half a line, an effect across a caption); how the
+artist's kinds of lettering differ and what each means; which place will be hard, and what a small trial there showed.
 -->
 
 <!-- HONORIFICS, suffix by suffix: keep, drop, or put an English word in its place. Decide each of -san, -kun,
@@ -45,9 +51,12 @@ editors often warn against, because the character then reads as coming from that
 e.g.  The cook's Kansai speech: dropped g's and "ain't", no eye-dialect spellings beyond that. The old captain:
       no contractions. -->
 
-<!-- NOTES: is a translator's note ever lettered on the page? If so, for what, and where does it go? The usual
-advice is that a note is the last resort, after the line itself has been made to carry the meaning.
-e.g.  No notes on the page. A term that needs explaining is explained in the line, or reported for the reviewer. -->
+<!-- NOTES: is a translator's note ever lettered on the page itself? The usual answer is no. The line carries the
+meaning; what no line can carry goes on a page of notes after the chapter, which the last reader of the chapter
+writes by itself, with a small line in the margin where a scene cannot be followed without it (`[owner] notes_page`
+in run.toml).
+e.g.  Whoever letters the pages sets no notes. What needs one is named in the report, with the reason, for the last
+      reader. -->
 
 <!-- WORDPLAY: puns, name jokes, a reading gloss that says something other than the word under it. Recreate the
 joke in English even if the words change, or keep the meaning and lose the joke? Whichever you choose, ask for

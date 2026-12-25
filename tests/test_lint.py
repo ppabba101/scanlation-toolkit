@@ -112,7 +112,11 @@ def test_a_forced_break_inside_a_glossary_name_is_reported():
     gl = {"characters": [{"ja": "x", "en": "Tessa Marlow", "variants": ["Tess"]}, {"ja": "y", "en": "Hoshigaki"}],
           "terms": [{"ja": "z", "en": "Student Council"}]}
     got = find({"regions": [region("b1", "x", lines=["IT WAS TESSA", "MARLOW AGAIN"])]}, glossary=gl)
-    assert codes(got) == ["name-split"] and "Tessa Marlow" in got[0]["reason"]
+    assert codes(got) == ["name-split"] and "Tessa Marlow" in got[0]["reason"] and got[0]["level"] == "question" and "neither size nor room" in got[0]["reason"]
+    # a long title breaks naturally in front of "of": set whole on one line it came out smaller, narrowed and close to the outline
+    gl["characters"].append({"ja": "t", "en": "Left Warden of Dawn"})
+    assert find({"regions": [region("b1", "x", lines=["SAY, LEFT WARDEN", "OF DAWN."])]}, glossary=gl) == []
+    assert codes(find({"regions": [region("b1", "x", lines=["SAY, LEFT", "WARDEN OF DAWN."])]}, glossary=gl)) == ["name-split"]
     # A name alone, broken once with a hyphen, is what the name rule prescribes where one line would be undersized:
     # it is asked about, not refused. (It used to be an error telling the agent to set the name smaller on one line.)
     got = find({"regions": [region("b1", "x", lines=["HOSHI-", "GAKI!"])]}, glossary=gl)

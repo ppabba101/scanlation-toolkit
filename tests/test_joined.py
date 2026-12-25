@@ -64,7 +64,7 @@ def test_the_lobes_of_a_joined_balloon_are_set_at_one_size(tmp_path):
     a, b = rows["b1"], rows["b2"]
     assert a["size"] == b["size"] == a["shared_size"] == b["shared_size"]
     assert a["scale_x"] == b["scale_x"] == 1.0                      # none narrowed, though alone the long one was
-    assert solo["b1"]["scale_x"] < 1.0 and a["size"] <= solo["b1"]["size"] and b["size"] < solo["b2"]["size"]
+    assert solo["b1"]["scale_x"] < 1.0 and solo["b1"]["size"] <= a["size"] and b["size"] < solo["b2"]["size"]
     assert b["lines"] == ["THEN", "GO"] or b["lines"] == ["THEN GO"]            # its breaks were worked out again for the size
     assert a["sized_with"] == ["b2"] and b["sized_with"] == ["b1"] and a["joined_with"] == ["b2"]
     assert a["centred_on"] == "its lobe (joined with b2), sized with b2" and b["centred_on"] == "its lobe (joined with b1), sized with b1"
@@ -126,7 +126,7 @@ def test_lobes_that_are_not_the_same_lettering_keep_their_own_sizes(tmp_path):
         d["regions"][1]["font"] = "ComicNeue-Regular.ttf"
     joined_page(tmp_path, change=two_faces)
     _, rows = letter(tmp_path)
-    assert rows["b1"]["sized_with"] is None and rows["b2"]["size"] > rows["b1"]["size"]
+    assert rows["b1"]["size"] == rows["b2"]["size"]                 # two faces, but characters of one size in the source: one size here too
 
 
 def test_type_is_narrowed_in_every_lobe_alike_or_in_none(tmp_path):

@@ -4,12 +4,13 @@
 All coordinates are source-page pixels. Boxes are x0,y0,x1,y1. Point lists are
 "x,y;x,y;...". Masks are page-size PNGs, white = selected.
 
-  look      grid, crop, sheet, tiles (every region, source beside result)
+  look      grid, crop, sheet, spots (several places of several pages, source beside result), tiles (every region)
+  know      story (what the glossary says about these pages)
   select    ink, flood, hollowmask, shape, union, probe (what is at a point, before it is used as a seed)
   clean     balloons, fill, whiten, deyellow, restore (LaMa), inpaint, paint, edit (image model)
-  letter    letter, style, sfxdescribe, quad (lettering on a surface in perspective)
+  letter    letter, mend (change some lines, keep the rest), look (what the series has for lettering that comes back), style, sfxdescribe, quad (lettering on a surface in perspective)
   check     diff, check, lint, stylecheck, sfxstyle, secondread and readback (a vision model)
-  setup     doctor (what is installed and reachable; no paid call)
+  setup     doctor (what is installed and reachable; no paid call without --try)
 
 Pictures written for looking at (grid, crop, sheet, tiles, probe, every --preview) are fitted to a view budget, MT_VIEW_MAX or
 --view-max, default 1568,1.15mp (longest edge in px, megapixels), and each prints its size and scale: mtlib/budget.py.
@@ -24,11 +25,43 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from mtlib import balloons, budget, capacity, doctor, erase, lama, letter, lint, masks, model, probe, read, style, surface, tiles, verify, view  # noqa: E402
+import findpython  # noqa: E402
+
+findpython.need()
+from mtlib import again, balloons, budget, capacity, centring, checks, doctor, earlier, erase, glosscheck, glosspick, inkcolour, inked, lama, letter, lint, looks, masks, model, motion, over, prep, probe, proofread, read, samesize, script, style, styletest, surface, tiles, verify, view  # noqa: E402
 from mtlib import judge  # noqa: E402
+
+model.settings()                                                    # before the commands read their defaults
+
+
+LETTER_FIELDS = """What a region in job.json may say (everything but id, text and a place is optional; what you state wins over what is measured):
+  id, ja, text          "text": "" leaves the place as drawn. "text_short": a shorter wording, used only if the full one comes out small
+  shape                 where the text may stand: {"mask": "masks/b4.int.png"} | {"ellipse": [x0,y0,x1,y1]} | {"box": [x0,y0,x1,y1]} | {"poly": [[x,y],...]}
+  like                  the mask of the Japanese that was here (masks/b4.text.png): its place, size, weight and colour are copied
+  center                [x, y], the middle of the text, by you      center_on   a mask to centre on instead
+  lines                 ["OFF TO", "AMERICA!"], your own breaks     keep_lines  true: also where they break or stack a word
+  max_size, min_size    px, the largest and smallest type allowed; neighbours with the same max_size come out alike
+  joined_with           the regions whose text stands in the other half of the same balloon: set together, one size, each in its half
+  margin                px kept clear of the outline                line_spacing, tracking, scale_x (0.9 is as narrow as looks right)
+  style                 a style from styles.json                    font, fill, stroke {"width": 3, "color": "auto"}, caps true/false
+  loud                  false: a line drawn large stays in the plain face (otherwise it is set in the bold of its family)
+  rotate                degrees counter-clockwise, for type that was drawn on a slant
+  quad                  "auto" with "like": type lying on a board or a wall in perspective (SKILL.md, Lettering on a surface)
+  hollow                on a "quad": letters as an ink line round the bare board, true, or {"width", "color", "rough"} (0 even, 1 scratchy); from "like" if not stated
+  sides                 on a "quad" with "like": "source" (default) lays the line between the board's drawn edges and leans it as the source's strokes; "quad" keeps your corners
+  clip                  on a "quad": the letters only here (a mask, a box, or outline points): behind smoke or a figure, cut by the panel's edge
+  skip                  true: pass over it this time
+A small word beside a drawn effect that stays: {"id": "s1", "mode": "gloss", "text": "Rattle", "beside": [x0,y0,x1,y1] of the kana, "why": "series keeps effects"}
+  at [x, y] the middle of the word (a wish) + "at_fixed": true (an order)      size px      lines      panel [x0,y0,x1,y1] it must stay in
+"defaults" takes the same keys for the whole page. After a run PAGE.letter.json holds every region's size, box and warnings.
+After the first lettering change lines with `mt mend`: the others then stay where they are (letter fits the whole page again).
+Example: mt letter work/clean.png --job job.json --out final.png --layer-out work/letters.png"""
 
 
 def main() -> None:
+    if sys.argv[1:2] in (["story"], ["spots"], ["mend"]):
+        import importlib
+        return importlib.import_module("mtlib." + sys.argv[1]).main(sys.argv[2:])
     from mtlib import runline                                       # in a chapter run, each command ends with one line: time used of
     runline.begin(sys.argv[1:])                                     # the limit, paid calls of the cap. Run by hand it does nothing
     p = argparse.ArgumentParser(prog="mt", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -162,6 +195,25 @@ def main() -> None:
     s.add_argument("image"); s.add_argument("--box", help="only this area (default: the whole page)"); s.add_argument("--out", required=True)
     s.set_defaults(fn=erase.cmd_deyellow)
 
+    s = sub.add_parser("lift-ink", help="take lettering drawn in line (hollow, or thin strokes) off a plain or shaded ground: only the ink goes, the ground between the lines stays")
+    s.add_argument("image"); s.add_argument("--mask", required=True, help="the letters whole; the ink inside it is found by itself")
+    s.add_argument("--keep", help="a mask of lines of the drawing that must stay (a board's edges and lines that run on past the letters are found without it)")
+    s.add_argument("--grow", type=int, default=1, help="px taken round each line for its soft edge"); s.add_argument("--out", required=True)
+    s.set_defaults(fn=inked.cmd_lift)
+
+    s = sub.add_parser("blur", help="lettering smeared by speed: measures the smear on the source, and gives the same to an English effect that was drawn sharp")
+    s.add_argument("image", help="the SOURCE page"); s.add_argument("--mask", required=True, help="the source's letters")
+    s.add_argument("--page", help="the page with the English drawn on it, sharp"); s.add_argument("--plate", help="the same page before the English was drawn: what differs is the letters. Not given: the ground behind --letters is made here, at no cost")
+    s.add_argument("--letters", help="the new word's mask (model/<tag>.letters.png); otherwise, with --plate, all that differs round the source's place")
+    s.add_argument("--angle", type=float, help="0 sideways, 90 up and down, 45 down to the right; measured if not given"); s.add_argument("--length", type=float, help="px")
+    s.add_argument("--out")
+    s.set_defaults(fn=motion.cmd_blur)
+
+    s = sub.add_parser("recolour", help="the colour of an effect's ink and rim: measures it on the source, and shifts an English effect that was drawn in a slightly different one")
+    s.add_argument("image", help="the SOURCE page"); s.add_argument("--mask", required=True, help="the source's letters")
+    s.add_argument("--page", help="the page with the English on it"); s.add_argument("--letters", help="the new word's mask (model/<tag>.letters.png)"); s.add_argument("--out")
+    s.set_defaults(fn=inkcolour.cmd_recolour)
+
     s = sub.add_parser("inpaint", help="classical inpainting (no model)")
     s.add_argument("image"); s.add_argument("--mask", required=True); s.add_argument("--method", choices=["telea", "ns"], default="telea")
     s.add_argument("--radius", type=float, default=4); s.add_argument("--grow", type=float, default=1.5); s.add_argument("--out", required=True)
@@ -169,13 +221,27 @@ def main() -> None:
 
     s = sub.add_parser("restore", help="erase what is under a mask and restore the art behind it (LaMa inpainting model)")
     s.add_argument("image"); s.add_argument("--mask", required=True); s.add_argument("--grow", type=float, default=2.5)
-    s.add_argument("--model", default="manga-lama", choices=sorted(lama.MODELS)); s.add_argument("--pad", type=int, default=96)
+    s.add_argument("--model", default="manga-lama", choices=[*sorted(lama.MODELS), "redraw"],
+                   help="redraw: the image model draws again what is behind lettering that stood on dense line art; only what is under the mask is taken from it, in the page's tones and grain")
+    s.add_argument("--pad", type=int, default=96)
+    s.add_argument("--behind", default="", help="redraw: what the drawing behind the lettering shows, in a few words, when it is hard to see")
+    s.add_argument("--n", type=int, default=1, help="redraw: so many pictures to choose from (OUT.v1.png, OUT.v2.png)")
+    s.add_argument("--work", default="model", help="redraw: folder for the model's replies"); s.add_argument("--reuse", action="store_true", help="redraw: take the saved reply again (free)")
     s.add_argument("--box", help="only restore inside this box"); s.add_argument("--out", required=True)
     s.set_defaults(fn=lama.cmd_restore)
 
     s = sub.add_parser("paint", help="hand-paint lines/polys/clone-stamps from a JSON op list")
     s.add_argument("image"); s.add_argument("--ops", required=True); s.add_argument("--out", required=True)
     s.set_defaults(fn=erase.cmd_paint)
+
+    s = sub.add_parser("over", help="lay a drawn effect across type already set: takes what DRAWN has and PLATE has not")
+    s.add_argument("image", help="the page with its text set in type, lettered on PLATE")
+    s.add_argument("--plate", required=True, help="the page without text and without the effect")
+    s.add_argument("--drawn", required=True, help="the same page with the effect drawn on it and no text")
+    s.add_argument("--mask", action="append", help="instead of finding the effect: a mask file or a box x0,y0,x1,y1 that is taken whole (a window that lies over another window's text)")
+    s.add_argument("--strength", type=float, default=1.0, help="with --mask: 0.8 lets the text below shine through a little, as under a see-through window")
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=over.cmd_over)
 
     s = sub.add_parser("edit", help="image-model lettering of one crop; only the new letter strokes come back")
     s.add_argument("image", help="the page the model sees (normally the SOURCE, so it can copy the lettering style)")
@@ -187,9 +253,11 @@ def main() -> None:
     s.add_argument("--quality", default="high"); s.add_argument("--n", type=int, default=1)
     s.add_argument("--target-px", type=int, default=1_000_000, help="request at least this many pixels")
     s.add_argument("--ref", action="append", help="extra reference image(s) sent after the crop")
+    s.add_argument("--look", help="draw it in the hand of this look of the series (`mt look`): its picture goes along, last, and the prompt says what it is for")
     s.add_argument("--ref-box", help="crop each --ref to this box first")
-    s.add_argument("--composite", choices=["letters", "hollow", "shapes", "ink", "diff", "hull"], default="letters",
+    s.add_argument("--composite", choices=["letters", "hollow", "shapes", "changed", "ink", "diff", "hull"], default="letters",
                    help="letters: new lettering components, taken whole and darkened on (default); "
+                        "changed: for colour art, all that the model changed around the mask, glow and soft edges too, on the page itself: no cleaned plate, and --mask may be a rough box x0,y0,x1,y1 round the old and the new word; "
                         "ink/diff/hull: replace pixels inside the mask (erase-only edits)")
     s.add_argument("--keep-ids", help="letters: keep exactly these components"); s.add_argument("--drop-ids", help="letters: drop these components")
     s.add_argument("--keep-at", help="keep the component(s) at these page points, x,y;x,y (stable: ids renumber when the plate, mask or --exclude changes, points do not)")
@@ -205,6 +273,7 @@ def main() -> None:
     s.add_argument("--min-area", type=int, default=12)
     s.add_argument("--white", type=int, default=185, help="hollow: the model's pixels at least this light are letter body")
     s.add_argument("--ring", type=float, default=0.45, help="hollow: a body must have at least this fraction of dark round it")
+    s.add_argument("--no-weld", action="store_true", help="hollow: leave the fine lines where the model joined two slabs of one letter")
     s.add_argument("--clip", help="hollow: mask where the letters are cut off (the page or panel edge the source effect is cut by)")
     s.add_argument("--thicken", type=int, default=0, help="hollow: make the outline this much heavier inward and redraw the shapes with smooth edges (small effects)")
     s.add_argument("--fatten", type=int, default=0, help="hollow: make the outline this much heavier outward, with smooth edges")
@@ -224,10 +293,21 @@ def main() -> None:
     s.add_argument("--work", default="model"); s.add_argument("--tag", required=True); s.add_argument("--out", required=True)
     s.set_defaults(fn=model.cmd_edit)
 
+    s = sub.add_parser("lift", help="after `edit`: take whole hollow letters out of the model's picture by one point in each, and lay them on a clean plate")
+    s.add_argument("receipt", help="model/TAG.receipt.json of the call")
+    s.add_argument("--onto", required=True, help="the cleaned page the letters go on")
+    s.add_argument("--seeds", required=True, help='one page point inside each letter\'s light body: "x,y;x,y;..."')
+    s.add_argument("--outline", type=int, default=12, help="the most px of ink followed out from a body (default 12). Points of large letters cut off: raise it to 14-16. A light fringe or art carried along over dark ground: lower it to 6-8")
+    s.add_argument("--color", action="store_true", help="a colour page: keep the fill's colour")
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=lambda a: __import__("mtlib.lift", fromlist=["cmd_lift"]).cmd_lift(a))
+
     s = sub.add_parser("quad", help="the four corners of lettering that lies on a surface in perspective (a sign, a wall, a van's side), for a region's \"quad\"")
     s.add_argument("image", help="the SOURCE page")
     s.add_argument("--mask", action="append", help="stroke mask of the source lettering on the surface: the quad follows its outline")
     s.add_argument("--pts", help="or four corners read off the surface itself: \"x,y;x,y;x,y;x,y\" (any order unless --as-given)")
+    s.add_argument("--top", help="a surface that BENDS (a page lying on rubble, a flag, a label round a bottle): points along the text's own top edge, first letter to last: \"x,y;x,y;…\"")
+    s.add_argument("--bottom", help="and along its bottom edge, in the same direction")
     s.add_argument("--as-given", action="store_true", help="--pts are already top-left, top-right, bottom-right, bottom-left OF THE TEXT")
     s.add_argument("--turn", type=int, choices=[0, 90, 180, 270], default=0, help="name the next corner clockwise top-left: for text that runs up or down the surface")
     s.add_argument("--inset", type=float, default=0, help="shrink the quad by this fraction of its size on every side (corners of a board -> where its lettering sits)")
@@ -236,7 +316,11 @@ def main() -> None:
     s.add_argument("--scale", type=float, default=1.5)
     s.set_defaults(fn=surface.cmd_quad)
 
-    s = sub.add_parser("letter", help="typeset a job file onto a cleaned page")
+    for n, h in (("story", "what the glossary says that matters to these pages: story, people, names, signs and sounds, on one screen"),
+                 ("spots", "several places of several pages on one picture, source beside result"),
+                 ("mend", "change some lines on some pages, keep every other line where it is, and see the changed places")):
+        sub.add_parser(n, help=h, add_help=False)               # they read their own arguments: see the top of main()
+    s = sub.add_parser("letter", help="typeset a job file onto a cleaned page", formatter_class=argparse.RawDescriptionHelpFormatter, epilog=LETTER_FIELDS)
     s.add_argument("image"); s.add_argument("--job", required=True); s.add_argument("--out")
     s.add_argument("--scale", type=float, default=1.0, help="output scale; lettering is drawn natively at it")
     s.add_argument("--only", help="comma-separated region ids"); s.add_argument("--dry-run", action="store_true")
@@ -275,9 +359,20 @@ def main() -> None:
     s.add_argument("--out", help="JSON to write (default: capacity.json beside the job, or in this folder with --mask)")
     s.set_defaults(fn=capacity.cmd_capacity)
 
+    looks.arguments(sub)
+    samesize.arguments(sub)
+    again.arguments(sub)
+    earlier.arguments(sub)
+
     s = sub.add_parser("stylecheck", help="across a chapter's pages: which style or face each page used, and where pages disagree")
     s.add_argument("chapter", help="chapter folder holding <page>/job.json (and styles.json)")
     s.set_defaults(fn=letter.cmd_stylecheck)
+
+    s = sub.add_parser("styletest", help="is a style sheet clear: awkward pieces of lettering are shown to a reader several times, and what is counted is how often it picks the same entry")
+    s.add_argument("styles", help="styles.json"); s.add_argument("pieces", help='JSON: [{"image", "box": [x0,y0,x1,y1], "meant": "style-name"}], paths beside this file')
+    s.add_argument("--times", type=int, default=3); s.add_argument("--sheet", help="save the picture the reader sees")
+    s.add_argument("--model", default=os.environ.get("MT_READ_MODEL", "gpt-6.2-sol")); s.add_argument("--timeout", type=int, default=300)
+    s.set_defaults(fn=styletest.cmd_styletest)
 
     s = sub.add_parser("sfxstyle", help="does a new sound effect match the one it replaces: footprint and fill style")
     s.add_argument("--source", required=True); s.add_argument("--final", required=True)
@@ -290,9 +385,10 @@ def main() -> None:
                        epilog=judge.HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     s.add_argument("image"); s.add_argument("--out", required=True, help="JSON of what the second reader found")
     s.add_argument("--inventory", action="append", help="your inventory.json / job.json / regions.json: pieces it does not cover are printed")
-    s.add_argument("--model", default=os.environ.get("MT_READ_MODEL", "gpt-6.1-sol"))
+    s.add_argument("--model", default=os.environ.get("MT_READ_MODEL", "gpt-6.2-sol"))
     s.add_argument("--scale", type=float, default=1.6); s.add_argument("--min-overlap", type=float, default=0.15)
     s.add_argument("--timeout", type=int, default=300)
+    s.add_argument("--ahead", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--translation", action="store_true", help="check the translation: the reader is shown the SOURCE page and each line's Japanese and "
                    "English from --inventory, and may report only " + ", ".join(judge.CATEGORIES) + " (a paid call; see below)")
     s.add_argument("--glossary", help="--translation: the series glossary (default: glossary.json beside the inventory or one folder up)")
@@ -303,14 +399,69 @@ def main() -> None:
     s.add_argument("image", help="the finished page"); s.add_argument("--out", required=True, help="JSON of what was read and the verdicts")
     s.add_argument("--inventory", action="append", help="inventory.json: every effect it lists with English and a box is read back")
     s.add_argument("--effect", action="append", help='one effect by hand: "WORD@x0,y0,x1,y1" (page pixels)')
-    s.add_argument("--model", default=os.environ.get("MT_READ_MODEL", "gpt-6.1-sol"))
+    s.add_argument("--model", default=os.environ.get("MT_READ_MODEL", "gpt-6.2-sol"))
     s.add_argument("--pad", type=float, default=0.15, help="how far past the box the crop reaches, as a share of the box")
     s.add_argument("--timeout", type=int, default=240)
+    s.add_argument("--source", help="the Japanese page; default source.png beside the image. With it and --inventory, looks for strokes left behind")
+    s.add_argument("--again", action="store_true", help="ask about every spot anew. Without it a spot that has not changed since the last readback keeps its answer")
     s.set_defaults(fn=read.cmd_readback)
 
-    s = sub.add_parser("doctor", help="is this machine set up: packages, fonts, the model endpoint, restore backends (no paid call)")
-    s.add_argument("--image-model", default="gpt-image-2.6-flare"); s.add_argument("--read-model", default="gpt-6.1-sol")
+    s = sub.add_parser("doctor", help="is this machine set up: packages, fonts, the model endpoint, restore backends (no paid call without --try)")
+    s.add_argument("--try", dest="try_it", action="store_true", help="show the page reader one small picture as well, and see that it reads it (one small call)")
+    s.add_argument("--image-model", default="gpt-image-2.6-flare"); s.add_argument("--read-model", default="gpt-6.2-sol")
     s.set_defaults(fn=doctor.cmd_doctor)
+
+    s = sub.add_parser("centring", help="lines that do not sit well in their balloon, each with a better place worked out; no model")
+    s.add_argument("pages", nargs="+", help="page folders with final.png, work/letters.png and job.json")
+    s.add_argument("--sheet", help="a picture of all of them: original | now | proposed"); s.add_argument("--out", help="the same list as JSON")
+    s.set_defaults(fn=centring.cmd_centring)
+
+    s = sub.add_parser("glosscheck", help="a series that keeps its drawn effects: has every one its small English word, the right one, in a good place, and is the drawing whole")
+    s.add_argument("image", help="the finished page"); s.add_argument("--out", required=True, help="JSON of every effect found")
+    s.add_argument("--source", help="the Japanese page; default source.png beside the image")
+    s.add_argument("--model", default=os.environ.get("MT_READ_MODEL", "gpt-6.2-sol")); s.add_argument("--timeout", type=int, default=150)
+    s.set_defaults(fn=glosscheck.cmd_glosscheck)
+
+    s = sub.add_parser("script", help="the dialogue of several pages read as one scene and rewritten where nobody would say it like that; the meaning is checked against the Japanese")
+    s.add_argument("jobs", nargs="+", help="job.json files, in reading order")
+    s.add_argument("--glossary", help="glossary.json: who the people are, how they talk, fixed renderings")
+    s.add_argument("--ask", action="store_true", help="print the editor's questions and the lines for you to answer yourself; no call is made")
+    s.add_argument("--fresh", action="store_true", help="translate every line anew from the Japanese, a page at a time, the meaning first (needs --cmd or --model); the English in the jobs is not shown to the translator")
+    s.add_argument("--chapter", help="chapter-script.json: the English written for the whole chapter beforehand; each line is put where its Japanese is, and no call is made")
+    s.add_argument("--answer", help="a JSON file of rewritten lines [{p, id, en}]: they are checked, not written anew")
+    s.add_argument("--apply", action="store_true", help="write the accepted lines into the jobs")
+    s.add_argument("--model", default="gpt-6.2-sol", help="who rewrites")
+    s.add_argument("--cmd", help="a command that rewrites instead of --model: gets the prompt on standard input and is told where the picture is")
+    s.add_argument("--checker", default="gpt-6.2-sol", help="who compares the new lines with the Japanese")
+    s.add_argument("--no-check", action="store_true")
+    s.add_argument("--timeout", type=int, default=600)
+    s.add_argument("--out", default="work/script.json")
+    s.set_defaults(fn=script.cmd_script)
+    s = sub.add_parser("proofread", help="a second reader goes over the whole finished page beside its source and names every fault: lettering, language and drawing")
+    s.add_argument("image", help="the finished page"); s.add_argument("--out", required=True); s.add_argument("--source", help="default source.png beside the image")
+    s.add_argument("--keeps-effects", action="store_true", help="the drawn effects stay in Japanese with a small word beside each")
+    s.add_argument("--model", default=os.environ.get("MT_READ_MODEL", "gpt-6.2-sol")); s.add_argument("--timeout", type=int, default=180)
+    s.set_defaults(fn=proofread.cmd_proofread)
+
+    s = sub.add_parser("prep", help="before anybody opens the pages: reader's list, draft inventory, balloons measured and cleared, the scene translated, a first lettering (work/draft.png)")
+    s.add_argument("pages", nargs="+", help="page folders with source.png, in reading order"); s.add_argument("--glossary")
+    s.add_argument("--translator", default="gpt-6.2-sol", help="the model that translates, or none"); s.add_argument("--cmd", dest="by", help="a command that translates instead, as for `script`")
+    s.add_argument("--chapter", help="the chapter's script (chapter-script.json): its lines, speakers and numbers are used, and nobody is asked to translate")
+    s.add_argument("--out", default="script.json", help="the translated lines"); s.add_argument("--report", default="prep.json")
+    s.set_defaults(fn=prep.cmd_prep)
+
+    s = sub.add_parser("checks", help="every check on every finished page of the group, all at the same time (secondread, proofread, readback or glosscheck, lint); prints what they found",
+                       epilog="Run it from the group folder: p1/mt checks p1 p2 p3 p4\nA check that is newer than the page is not run again, and spots that did not change keep their answer.", formatter_class=argparse.RawDescriptionHelpFormatter)
+    s.add_argument("pages", nargs="+", help="page folders, each with final.png, source.png, job.json, inventory.json")
+    s.add_argument("--keeps-effects", action="store_true", help="the drawn effects stay in Japanese with a small word beside each")
+    s.add_argument("--again", action="store_true", help="also run checks that are newer than the page"); s.add_argument("--timeout", type=int, default=420)
+    s.set_defaults(fn=checks.cmd_checks)
+
+    s = sub.add_parser("glosspick", help="a series that keeps its drawn effects: a reader who sees the drawing picks the best of the places the planner offers for each small word, and the job is updated; run it before `letter`")
+    s.add_argument("image", help="the page as `letter` gets it: cleaned, without the small words")
+    s.add_argument("--job", required=True); s.add_argument("--styles", action="append"); s.add_argument("--model", default=os.environ.get("MT_READ_MODEL", "gpt-6.2-sol"))
+    s.add_argument("--timeout", type=int, default=150); s.add_argument("--show", help="write the sheets the reader judged from, PREFIX-0.png and so on")
+    s.set_defaults(fn=glosspick.cmd_glosspick)
 
     s = sub.add_parser("sfxdescribe", help="measure a source effect and print the style sentence for the image prompt")
     s.add_argument("source"); s.add_argument("--glyph", required=True, help="stroke mask of the source effect")
@@ -349,7 +500,7 @@ def main() -> None:
     s.set_defaults(fn=verify.cmd_check)
 
     # Every command that writes a picture for looking at fits it to one budget (mtlib/budget.py) and says what it wrote.
-    for name in ("grid", "crop", "sheet", "ink", "flood", "hollowmask", "shape", "balloons", "edit", "quad", "sfxdescribe", "diff", "check", "tiles", "probe"):
+    for name in ("grid", "crop", "sheet", "ink", "flood", "hollowmask", "shape", "balloons", "edit", "quad", "sfxdescribe", "diff", "check", "tiles", "probe", "earlier"):
         sub.choices[name].add_argument(
             "--view-max", metavar="BUDGET",
             help=f"largest view this command may write: {budget.FORMS}. Default: {budget.ENV} in the environment, else "
@@ -382,6 +533,9 @@ def main() -> None:
     a = p.parse_args()
     if a.cmd == "letter" and not a.dry_run and not a.out:
         p.error("letter needs --out (or --dry-run)")
+    from mtlib import turn                                           # so many heavy commands at a time on one machine, and a line on what each cost
+    turn.receipt(a.cmd)
+    turn.place(a.cmd)
     a.fn(a)
 
 

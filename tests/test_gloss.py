@@ -232,3 +232,73 @@ def test_the_runner_puts_every_gloss_to_the_reviewer_and_a_doubtful_one_louder(t
     next(x for x in doc["regions"] if x["id"] == "s1")["out_of_panel"] = True
     json.dump(doc, open(d / "final.png.letter.json", "w"))
     assert "it crosses out of its panel" in {f["region"]: f for f in runner.page_flags(str(d))}["s1"]["say"]
+    # a series whose effects stay: the word beside each is what was asked for, and only one that sits badly is worth a look
+    runner.cfg["series"]["mode"] = "notes"
+    next(x for x in doc["regions"] if x["id"] == "s1")["out_of_panel"] = False
+    json.dump(doc, open(d / "final.png.letter.json", "w"))
+    assert [f["region"] for f in runner.page_flags(str(d))] == ["s2"]
+
+
+def test_on_a_strip_the_words_are_one_size_whatever_the_height_of_the_piece(monkeypatch):
+    sys.path.insert(0, os.path.join(HERE, "..", "skills", "manga-localize", "tools"))
+    from mtlib import gloss
+    cfg = gloss.settings({}, {"max_size": 31})
+    monkeypatch.setenv("MT_STRIP", "1")
+    assert {gloss.series_size(cfg, h, 690) for h in (700, 1500, 3000)} == {28.0}
+    monkeypatch.setenv("MT_STRIP", "0")
+    assert gloss.series_size(cfg, 2400, 1700) == 36.0
+    monkeypatch.delenv("MT_STRIP")
+    assert gloss.is_strip(3000, 690) and not gloss.is_strip(2400, 1700)
+
+
+def test_the_look_of_the_words_beside_kept_effects_needs_no_style_sheet(tmp_path):
+    draw_page(tmp_path / "source.png")
+    job = {"regions": [{"id": "s1", "mode": "gloss", "text": "Crash", "beside": EFFECT, "why": "series keeps effects", "style": "effect-gloss"}]}
+    (tmp_path / "job.json").write_text(json.dumps(job))
+    r = mt(tmp_path, "letter", "source.png", "--job", "job.json", "--out", "final.png")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_the_reader_of_kept_effects_is_asked_in_the_language_of_the_pages(monkeypatch):
+    sys.path.insert(0, os.path.join(HERE, "..", "skills", "manga-localize", "tools"))
+    from mtlib import gloss, glosscheck
+    monkeypatch.delenv("MT_LANGUAGE", raising=False)
+    assert glosscheck.prompt() == glosscheck.PROMPT
+    for lang in ("Korean", "Chinese", "Thai"):
+        monkeypatch.setenv("MT_LANGUAGE", lang)
+        p = glosscheck.prompt()
+        assert lang in p and "kana" not in p and '"original"' in p and not any("ぁ" <= c <= "ヺ" for c in p)
+    assert gloss._kana("파직!!") == gloss._kana("파직~") == "파직" and gloss._kana("轰！") == "轰" and gloss._kana("ごん…") == "ゴン"
+
+
+def test_the_words_are_white_on_every_dark_ground_and_as_large_in_every_group(tmp_path):
+    rows = []
+    for n, (ground, own) in enumerate((((0, 0, 0), {}), ((20, 40, 75), {"gloss": {"size": 15, "outline": 1}}), ((90, 120, 160), {"gloss": {"size": 19.4, "outline": 1}}))):
+        d = tmp_path / str(n)
+        d.mkdir()
+        im = Image.new("RGB", (550, 1500), (0, 0, 0))                  # a night scene: nothing on it is white but the strokes
+        ImageDraw.Draw(im).rectangle((0, 700, 550, 1500), fill=ground)
+        ImageDraw.Draw(im).line((200, 200, 230, 300), fill="white", width=6)
+        im.save(d / "source.png")
+        job = {**own, "regions": [{"id": "s1", "mode": "gloss", "ja": "쿵", "text": "Thud", "beside": [190, 190, 240, 310], "why": "series keeps effects", "style": "effect-gloss"}]}
+        (d / "job.json").write_text(json.dumps(job))
+        r = mt(d, "letter", "source.png", "--job", "job.json", "--out", "final.png")
+        assert r.returncode == 0, r.stdout + r.stderr
+        rows += [x for x in json.loads((d / "final.png.letter.json").read_text())["regions"]]
+    assert all(min(x["fill"]) >= 215 and max(x["outline_colour"]) <= 60 for x in rows), rows
+    assert len({(x["size"], x["outline"]) for x in rows}) == 1
+
+
+def test_no_rim_shows_on_plain_ground_of_a_middle_tone(tmp_path):
+    """A white word with a black rim looked heavy on night blue; on plain ground the outline takes the ground's own colour."""
+    blue = (70, 105, 150)
+    im = Image.new("RGB", (600, 800), blue)
+    ImageDraw.Draw(im).line((300, 300, 340, 420), fill=(10, 10, 20), width=12)
+    im.save(tmp_path / "source.png")
+    (tmp_path / "job.json").write_text(json.dumps({"source": "source.png", "defaults": {"font": "dialogue"}, "regions": [
+        {"id": "s1", "mode": "gloss", "text": "Step", "beside": [290, 290, 350, 430], "why": "series keeps effects"}]}))
+    r = mt(tmp_path, "letter", "source.png", "--job", "job.json", "--out", "out.png")
+    assert r.returncode == 0, r.stdout + r.stderr
+    row = json.loads((tmp_path / "out.png.letter.json").read_text())["regions"][0]
+    assert np.abs(np.array(row["outline_colour"]) - np.array(blue)).max() <= 2, row["outline_colour"]
+    assert abs(sum(row["fill"]) - sum(blue)) > 240

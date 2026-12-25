@@ -57,6 +57,8 @@ def _at_exactly(r: dict, mask, fpath: str, centred_on, text: str, size: float):
     (not settled)."""
     q = {k: v for k, v in r.items() if k not in ("lines", "text_short")}
     q.update(text=letter.font_safe(text, fpath), max_size=size, min_size=size)
+    if not q.get("_own_margin"):                                    # the clear space the full fit keeps at this size
+        q["margin"] = max(float(q["margin"]), letter.EDGE_GAP * size)
     fit = letter._fit_core(q, mask, fpath, 1.0, shift=False)        # the first thing the full fit tries
     if fit is not None and fit["off"] == 0.0 and not fit.get("over_cap") and float(q.get("_sx", 1.0)) == 1.0:
         return fit, True

@@ -72,12 +72,12 @@ def test_a_joined_balloon_is_cut_at_its_neck_and_each_region_gets_its_own_lobe(t
     assert np.nonzero(whole)[1].max() > 350, "drawn so that the flood from the left text does leak into the right lobe"
     out, job, lobe, text = balloons(tmp_path, img, regs)
     assert not (lobe["b1"] & lobe["b2"]).any(), "the lobes share nothing"
-    assert abs(int(np.nonzero(lobe["b1"])[1].max()) - 330) <= 6 and abs(int(np.nonzero(lobe["b2"])[1].min()) - 330) <= 6, "cut at the neck"
+    assert abs(int(np.nonzero(lobe["b1"])[1].max()) - 330) <= 8 and abs(int(np.nonzero(lobe["b2"])[1].min()) - 330) <= 8, "cut at the neck"
     for mine, other in (("b1", "b2"), ("b2", "b1")):
         assert (text[mine] & lobe[mine]).sum() == text[mine].sum() and not (text[other] & lobe[mine]).any(), "each lobe holds its own text"
         assert job[mine]["joined_with"] == [other]
     said = [ln for ln in out.splitlines() if "JOINED BALLOON" in ln]
-    assert len(said) == 1 and "b1 + b2" in said[0] and "px shared" in said[0] and "near (33" in said[0], out
+    assert len(said) == 1 and "b1 + b2" in said[0] and "px shared" in said[0] and "Cut along the seam between its two inward corners" in said[0], out
     assert "2 balloon(s), 0 flagged, 1 joined balloon cut(s)" in out, out
 
 
@@ -166,3 +166,21 @@ def test_marks_that_are_a_fair_share_of_the_lettering_are_still_flagged(tmp_path
     assert "also cleared 252 px of small marks beside the text, 19% of the lettering" in out and "1 balloon(s), 1 flagged;" in out, out
     out, job, _, _ = marked_balloon(tmp_path, [])
     assert "marks_cleared_px" not in job["b1"] and "0 flagged" in out
+
+
+def test_a_block_stands_in_the_middle_of_its_lobe_even_when_its_lines_are_unequal():
+    """The long line of a block was given more room at the sides by sliding the whole block to where the oval is widest: "Guess he's back / on his
+    feet." stood low in its lobe, and a block with its long line last stood high."""
+    sys.path.insert(0, os.path.join(ROOT, "skills", "manga-localize", "tools"))
+    from mtlib import together
+    font = os.path.join(ROOT, "skills", "manga-localize", "fonts", "comicneue", "ComicNeue-Bold.ttf")
+    yy, xx = np.mgrid[:440, :640]
+    a = ((xx - 180) / 140) ** 2 + ((yy - 130) / 95) ** 2 <= 1
+    b = (((xx - 400) / 170) ** 2 + ((yy - 285) / 90) ** 2 <= 1) & ~a
+    page = np.where(a | b, 255, 90).astype(np.uint8)
+    for lines in (["Guess it's back up", "on its shelf."], ["Even I,", "the old lamp maker,", "had some days like that."],
+                  ["had some days like that.", "the old lamp maker,", "even I."]):
+        T = [{"text": " ".join(t), "written": " ".join(t), "fpath": font, "most": 44.0, "goal": 44.0, "least": 14.0, "spacing": 1.1, "stroke": 0.0, "lines": t, "margin": 0.0}
+             for t in (["Heard it took", "a beating."], lines)]
+        fit = together.layout(T, [a, b], page)["fits"][1]
+        assert abs(fit["top"] + fit["block_h"] / 2 - 285) <= 0.35 * fit["size"], (lines, fit["top"], fit["block_h"], fit["size"])

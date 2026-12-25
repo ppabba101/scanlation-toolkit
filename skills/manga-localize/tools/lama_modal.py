@@ -27,7 +27,7 @@ MODEL = os.path.expanduser(os.environ.get("MT_LAMA_MODEL", "~/.cache/manga-local
 MODEL_URL = "https://github.com/Sanster/models/releases/download/AnimeMangaInpainting/anime-manga-big-lama.pt"
 MODEL_SHA256 = "479d3afdcb7ed2fd944ed4ebcc39ca45b33491f0f2e43eb1000bd623cfb41823"
 app = modal.App("manga-restore")
-image = modal.Image.debian_slim(python_version="3.12").pip_install("torch", "numpy", "pillow")
+image = modal.Image.debian_slim(python_version="3.12").pip_install("torch<2.16", "numpy", "pillow")
 if modal.is_local():                                    # deploying: the container itself already has /models/manga-lama.pt
     if not os.path.exists(MODEL):
         if os.environ.get("MT_LAMA_MODEL"):

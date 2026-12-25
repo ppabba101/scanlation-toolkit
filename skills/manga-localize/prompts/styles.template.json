@@ -1,5 +1,5 @@
 {
- "note": "Copy to the chapter folder as styles.json. Keys say what the lettering IS. Add styles; never change an existing one.",
+ "note": "Copy to the chapter folder as styles.json. Keys say what the lettering IS. While lettering, add styles and leave existing ones alone. How to write and test this sheet: docs/typography.md.",
  "fonts": {},
  "styles": {
   "speech": {
@@ -15,11 +15,15 @@
    "font": "heavy"
   },
   "thought": {
-   "when": "cloud balloon or bubble tail",
+   "when": "in a balloon of its own: a cloud, or one with a trail of small bubbles. With no balloon it is narration-loose, whoever thinks it",
    "font": "thought"
   },
   "narration-box": {
    "when": "caption boxes that tell the story",
+   "font": "narration"
+  },
+  "narration-loose": {
+   "when": "text with no balloon and no box, over the art or on white: narration, loose thoughts, remembered words",
    "font": "narration"
   },
   "aside": {
@@ -38,8 +42,14 @@
    }
   },
   "sign": {
-   "when": "printed signs, labels and screens in the scene",
+   "when": "printed signs, labels and screens in the scene; a single line along a band (a headline, a banner) is set in capitals to fill it, whatever the speech does",
    "font": "sign"
+  },
+  "effect-typed": {
+   "when": "small sounds that the source set in a font (the same character looks the same each time, even strokes, even baseline). Not hand-drawn effects, which are drawn again",
+   "font": "hand",
+   "caps": false,
+   "fill": "auto"
   },
   "narration-mincho": {
    "when": "narration or a document set in mincho while the speech is gothic (never speech)",

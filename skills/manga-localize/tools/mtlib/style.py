@@ -16,7 +16,7 @@ import os
 import cv2
 import numpy as np
 
-from .common import dilate, die, gray, load_mask, load_rgb, parse_box
+from .common import bounds, dilate, die, gray, load_mask, load_rgb, parse_box
 
 ROLE = {("sans", "regular"): "dialogue", ("sans", "bold"): "shout", ("sans", "heavy"): "heavy",
         ("serif", "regular"): "serif", ("serif", "bold"): "serif-bold", ("serif", "heavy"): "serif-bold"}
@@ -31,8 +31,19 @@ def _short_runs(a: np.ndarray, limit: int) -> list[int]:
     return out
 
 
-def measure_style(g: np.ndarray, mask: np.ndarray) -> dict | None:
-    """g: grayscale source page; mask: where the source lettering is (may be dilated)."""
+def measure_style(g: np.ndarray, mask: np.ndarray, text: str = "") -> dict | None:
+    """g: grayscale source page; mask: where the source lettering is (may be dilated); text: what it says, where known."""
+    b = bounds(mask, 12)                                 # room for the ring its ground is measured on
+    if b is None:
+        return None
+    x0, y0, x1, y1 = b
+    st = _measure(g[y0:y1, x0:x1], mask[y0:y1, x0:x1], text)
+    if st is not None:
+        st["bbox"] = [st["bbox"][0] + x0, st["bbox"][1] + y0, st["bbox"][2] + x0, st["bbox"][3] + y0]
+    return st
+
+
+def _measure(g: np.ndarray, mask: np.ndarray, text: str = "") -> dict | None:
     if mask.sum() < 20:
         return None
     ring = dilate(mask, 8) & ~dilate(mask, 3)
@@ -41,6 +52,14 @@ def measure_style(g: np.ndarray, mask: np.ndarray) -> dict | None:
     t, _ = cv2.threshold(vals.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     dark_text = ground >= 128
     ink = np.zeros(mask.shape, bool)
+    # Letters with a rim, white in a dark outline over a drawing: both differ from the ground, and the rims of
+    # neighbours run together, so a whole word measured as one character. The face of a letter lies inside, its rim outside.
+    low, high = float(np.median(vals[vals <= t])), float(np.median(vals[vals > t])) if (vals > t).any() else ground
+    rimmed = min(abs(low - ground), abs(high - ground)) > 40 and (low < ground < high)
+    if rimmed:
+        deep = cv2.distanceTransform(np.pad(mask, 1).astype(np.uint8), cv2.DIST_L2, 5)[1:-1, 1:-1][mask]
+        dark_text = float(deep[vals <= t].mean()) > float(deep[vals > t].mean())
+        t = (ground + (low if dark_text else high)) / 2         # what shows of the drawing between the strokes is no letter
     ink[mask] = (vals <= t) if dark_text else (vals > t)
     if ink.sum() < 10:
         return None
@@ -66,13 +85,21 @@ def measure_style(g: np.ndarray, mask: np.ndarray) -> dict | None:
     # Slanted lettering (a tilted magazine cover) merges both ways and measured its whole
     # bounding box as one 198 px "character": straighten it first. A single vertical column
     # (taller than wide) is left alone: its width is the character.
+    def runs(m: np.ndarray) -> np.ndarray:
+        pr = m.sum(axis=1) > 0
+        dd = np.diff(np.concatenate(([0], pr.astype(np.int8), [0])))
+        return (np.nonzero(dd == -1)[0] - np.nonzero(dd == 1)[0]).astype(float)
+
+    def typical(v: np.ndarray) -> float:
+        return float(np.median(v[v >= 0.45 * v.max()]))
+
+    if len(widths) > 1:
+        # Horizontal text with gaps between its words (Korean, a caption in Latin letters): a "column" is then a whole
+        # word, or two lines of words, and measured 60 to 200 px for characters of 26. Its lines are much lower than that.
+        rows = runs(ink[bbox[1]:bbox[3], bbox[0]:bbox[2]])
+        if typical(rows) < glyph / 1.6 and 1.5 * (bbox[2] - bbox[0]) > bbox[3] - bbox[1]:       # taller than that is a vertical column with gaps
+            glyph = typical(rows)
     if len(widths) == 1:
-        def runs(m: np.ndarray) -> np.ndarray:
-            pr = m.sum(axis=1) > 0
-            dd = np.diff(np.concatenate(([0], pr.astype(np.int8), [0])))
-            return (np.nonzero(dd == -1)[0] - np.nonzero(dd == 1)[0]).astype(float)
-        def typical(v: np.ndarray) -> float:
-            return float(np.median(v[v >= 0.45 * v.max()]))
         crop0 = ink[bbox[1]:bbox[3], bbox[0]:bbox[2]]
         bh0, bw0 = crop0.shape
         rows = runs(crop0)
@@ -97,6 +124,14 @@ def measure_style(g: np.ndarray, mask: np.ndarray) -> dict | None:
             glyph = min(glyph, typical(rows))
         if bh0 < glyph:
             glyph = float(bh0)
+    # Slanted or crowded handwriting has no gaps to measure by. What it says is known, though, and so many characters
+    # on so much ground can only be so large: a figure far above that is a word or a whole line, not a character.
+    chars = sum(c.isalnum() for c in text)
+    if chars >= 4 and all(ord(c) > 0x2E7F or c.isdigit() for c in text if c.isalnum()):          # Chinese, Japanese, Korean: a character fills a square
+        hull = cv2.contourArea(cv2.convexHull(np.column_stack(np.nonzero(ink)[::-1]).astype(np.int32)))
+        likely = float(np.sqrt(hull / (1.15 * chars)))
+        if glyph > 1.6 * likely:
+            glyph = likely
     glyph = max(glyph, 4.0)
     crop = ink[bbox[1]:bbox[3], bbox[0]:bbox[2]]
     limit = max(3, int(glyph / 2.2))
@@ -117,7 +152,31 @@ def measure_style(g: np.ndarray, mask: np.ndarray) -> dict | None:
     return {"bbox": bbox, "glyph": round(glyph, 1), "stroke": round(sw, 2), "t_vertical": round(t_v, 2),
             "t_horizontal": round(t_h, 2), "contrast": round(contrast, 2), "weight": round(weight, 3),
             "family": family, "weight_class": wclass, "role": ROLE[(family, wclass)],
-            "light_on_dark": not dark_text}
+            "light_on_dark": not dark_text, "rimmed": bool(rimmed)}
+
+
+def drawn_stroke(alpha: np.ndarray) -> float:
+    """Mean stroke width of typeset letters, from their coverage (0-255). Measured four times larger: small type is only two pixels thick."""
+    big = cv2.resize(alpha.astype(np.uint8), None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC) > 127
+    if big.sum() < 200:
+        return 0.0
+    return float(cv2.distanceTransform(np.pad(big, 1).astype(np.uint8), cv2.DIST_L2, 5)[1:-1, 1:-1][big].mean())
+
+
+PALE = 0.78     # (627 lines of twelve webtoons: half of them have 1.07 times the original's stroke or more; the 3% below this all look pale beside it)
+
+
+def thickness(like: dict | None) -> float | None:
+    return max(like["stroke"], like["t_vertical"]) if like else None
+
+
+def pale(like: dict | None, ours: float, light: bool | None = None) -> float:
+    """The "weight" that would bring typeset letters `ours` px thick near the original's, 0 if they are near enough. `light`: the letters are set light. Not judged is an
+    original with a rim that was measured as its letters: black in a white rim over a dark drawing."""
+    if not like or like.get("rimmed") or not ours or (light is not None and light != like["light_on_dark"]):
+        return 0.0
+    theirs = thickness(like)
+    return 0.0 if theirs < 3.5 or ours >= PALE * theirs else max(0.2, min(1.5, round((0.95 * theirs - ours) / 2, 1)))
 
 
 def inset(style: dict, shape: np.ndarray) -> dict:
@@ -143,4 +202,8 @@ def cmd_style(a) -> None:
                 + (", light on dark" if st["light_on_dark"] else "")
                 + f"   [stroke {st['stroke']}px, contrast {st['contrast']}]")
         print(line)
+        from . import motion
+        m = load_mask(mp, g.shape); way = motion.measure(img, m); ys = np.nonzero(m)[0]
+        if motion.smeared(way, ys.max() - ys.min() + 1) and way["length"] < 0.6 * st["glyph"]:
+            print(f"{'':<16} {motion.words(way)} (look at it at 3x first: an outline or grain can measure like this)")
     print("serif or not is not measured: look at a zoom. Fonts: dialogue, shout (bold), heavy, serif, serif-bold.")

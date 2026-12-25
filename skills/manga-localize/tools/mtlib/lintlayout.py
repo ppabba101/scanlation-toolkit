@@ -25,6 +25,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from . import typeface
 from .lint import EFFECT_ROLES, _is_effect, _split_name, _walk, broken_once, name_breaks
 
 SQUEEZE = 0.90            # the narrowest a line is condensed to; below it the wording is too long for the balloon
@@ -126,7 +127,7 @@ def blocks(report: dict, job: dict, base_dir: str, inventory=None) -> list[dict]
             if font is None:
                 b["unmeasured"] = f"the face {name} is not on this machine"
             else:
-                cap = font.getbbox("H", anchor="ls")
+                cap = typeface.ink_box(font, "H")
                 spacing = float(raw.get("line_spacing") or st.get("line_spacing") or (job.get("defaults") or {}).get("line_spacing") or 1.12)
                 off = rep.get("offset_from_shape_centre") or (0, 0)
                 stroke = float((raw.get("stroke") or st.get("stroke") or {}).get("width", 0) or 0) * S
@@ -139,13 +140,12 @@ def blocks(report: dict, job: dict, base_dir: str, inventory=None) -> list[dict]
                     # A report that records the drawn block: its lines are placed as the typesetter drew them, with the
                     # face's kerned widths and the recorded pitch, from the top and middle of the ink. (An older report
                     # has neither, and its lines are placed from Pillow's advances, a few px off on a kerned face.)
-                    from . import typeface
                     face = typeface.face(path)
                     b["widths"] = [face.pen(ln, font.size)[1] * b["sx"] + 2 * stroke for ln in b["lines"]]
                     b["pitch"] = float(pitch) * S
                     if not b["angle"]:                          # the box of a turned block says little about its lines
                         x0, y0, x1, _ = (float(v) * S for v in ink_bb)
-                        first = font.getbbox(b["lines"][0], anchor="ls")
+                        first = typeface.ink_box(font, b["lines"][0])
                         b["cx"] = (x0 + x1) / 2
                         if first[3] > first[1]:
                             top = y0 + stroke - first[1] + cap[1]
@@ -238,8 +238,8 @@ def attribute(bs: list[dict], ink: np.ndarray) -> None:
         if b.get("font_obj") is None or b.get("angle"):
             continue
         ys = np.nonzero(mine.any(axis=1))[0]
-        first = b["font_obj"].getbbox(b["lines"][0], anchor="ls")
-        last = b["font_obj"].getbbox(b["lines"][-1], anchor="ls")
+        first = typeface.ink_box(b["font_obj"], b["lines"][0])
+        last = typeface.ink_box(b["font_obj"], b["lines"][-1])
         if first[3] <= first[1] or last[3] <= last[1]:
             continue                                            # a line with nothing to draw
         base0 = ys.min() + b["stroke"] - first[1]               # the baseline of the first line, from its topmost ink
@@ -338,6 +338,12 @@ def layout_findings(report: dict, job: dict, base_dir: str, page_rgb: np.ndarray
         if mine is None and ink is None and b["polys"]:
             mine = rasters[b["id"]]
         inner = interior_of(b, base_dir, shape, masks_dir) if b["mode"] == "fit" else None
+        mates = [str(j) for q in ("joined_with", "shares_balloon_with") for j in (b["raw"].get(q) or [])]
+        if inner is not None and mates:                      # the seam of a two-part balloon is no outline: the whole balloon is its inside
+            for other in (interior_of({"id": j, "raw": {}}, base_dir, shape, masks_dir) for j in mates):
+                inner = inner | other if other is not None else inner
+            g = 2 * int(round(2 * k)) + 5
+            inner = cv2.morphologyEx(inner.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((g, g), np.uint8)) > 0
         if mine is not None and mine.any() and inner is not None:
             outside = mine & ~inner
             dist = cv2.distanceTransform(inner.astype(np.uint8), cv2.DIST_L2, 5)

@@ -353,11 +353,11 @@ def brief_of(root, group=0):
 def test_the_brief_asks_for_the_check_only_when_the_operator_switched_it_on(tmp_path):
     off = brief_of(make_run(tmp_path / "off", chapters=(("ch1", 5),)))
     assert "TRANSLATION CHECK" not in off and "--translation" not in off and "[translation_check]" not in off
-    every = brief_of(make_run(tmp_path / "all", chapters=(("ch1", 5),), translation_check=1))
+    every = brief_of(make_run(tmp_path / "all", chapters=(("ch1", 8),), translation_check=1))
     line = next(ln for ln in every.splitlines() if "TRANSLATION CHECK" in ln)
     assert "FOR: p001, p002, p003, p004." in line and line.startswith("- ") and "[translation_check]" not in every
     assert "./mt secondread source.png --translation --inventory inventory.json --out work/translation-check.json" in line
-    root = make_run(tmp_path / "third", chapters=(("ch1", 7),), translation_check=3)
+    root = make_run(tmp_path / "third", chapters=(("ch1", 7),), translation_check=3, group_pages=4)
     assert "FOR: p003." in brief_of(root, 0) and "FOR: p006." in brief_of(root, 1)
     root = make_run(tmp_path / "none-here", chapters=(("ch1", 4),), translation_check=5)
     assert "TRANSLATION CHECK" not in brief_of(root), "a group with no sampled page is told nothing"

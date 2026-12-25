@@ -68,7 +68,7 @@ def name_page(d, lines, **more):
 def test_the_undersized_warning_tells_a_name_to_be_broken_once(tmp_path):
     out, one = name_page(tmp_path, ["TAKAHASHI"])
     assert "UNDERSIZED" in out and "Do NOT deliver it this small" in out, out
-    assert "A person's NAME or a one-word line: break it ONCE at a syllable boundary with a hyphen" in out and "never squeeze it" in out, out
+    assert "breaking it once as TAKA- / HASHI sets at" in out, out
     assert "condensed to" in one["like"], "the one-line name is squeezed as well as small"
     out, two = name_page(tmp_path, ["TAKA-", "HASHI"], scale_x=1)
     assert "UNDERSIZED" not in out and "condensed to" not in two["like"] and two["size"] >= 1.3 * one["size"], (out, one["size"], two["size"])

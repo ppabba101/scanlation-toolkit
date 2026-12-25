@@ -74,7 +74,7 @@ _LEAKS = [
     (re.compile(r"^\s*(?:EN|ENGLISH|TRANSLATION|TL|TEXT)\s*:", re.I), "a label in front of the line"),
     (re.compile(r"^\s*(?:null|undefined|NaN)\s*$"), "an empty value written out as a word"),
 ]
-_CJK = re.compile("[぀-ヿ㐀-䶿一-鿿]")
+_CJK = re.compile("[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f぀-ヿ㐀-䶿一-鿿]")
 _ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
          "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
 _TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
@@ -362,6 +362,9 @@ def name_breaks(lines: list[str], name: str) -> int:
     return max(_hyphen_runs(lines, name), default=0)
 
 
+BEFORE = {"OF", "THE", "AND", "IN", "ON", "FROM", "FOR", "TO", "WITH", "DE", "VON", "VAN", "NO"}        # a long title breaks naturally in front of these
+
+
 def _split_name(lines: list[str], names: list[str]) -> list[tuple[str, bool]]:
     """Names broken by a line break: [(name, True when it was broken with a hyphen)]."""
     out = []
@@ -374,7 +377,7 @@ def _split_name(lines: list[str], names: list[str]) -> list[tuple[str, bool]]:
             nw = [re.sub(r"[^A-Za-z0-9]", "", w).upper() for w in re.split(r"[\s-]+", name)]
             nw = [w for w in nw if w]
             for k in range(1, len(nw)):
-                if a[-k:] == nw[:k] and b[:len(nw) - k] == nw[k:]:
+                if a[-k:] == nw[:k] and b[:len(nw) - k] == nw[k:] and not (len(nw) > 2 and nw[k] in BEFORE):
                     out.append((name, False))
     out += [(name, True) for name in names if _hyphen_runs(lines, name)]      # last: a hyphen inside the name is what is said
     return out
@@ -481,7 +484,9 @@ def text_findings(job: dict, inventory=None, glossary=None, dash: str | None = N
                 else:
                     add(r, "name-split", "\n".join(lines), (f"the forced breaks hyphenate the name {name} inside a longer line: a name is broken only when it "
                                                             f"stands alone and one line would be undersized, and then once; re-break so the name is whole" if hyphen else
-                                                            f"a forced break falls inside the name {name}: keep the name on one line if it fits"))
+                                                            f"a forced break falls between the words of the name {name}. On one line it reads better, if that costs neither size nor room at the sides; "
+                                                            f"smaller, narrowed or close to the outline it is the worse of the two, and then the break stays"),
+                        level="error" if hyphen else "question")
         if known:
             bad_words = misspelled("\n".join(lines), known, gl_words)
             for w in bad_words[:4]:

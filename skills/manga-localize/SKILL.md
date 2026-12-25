@@ -16,7 +16,7 @@ Three engines, each used only for what it is good at:
   it*: speed lines, hatching, tone, hair.
 - **An image-editing model** hand-letters what the artist drew by hand, in the style
   of the page: sound effects, and large hand-drawn shouts and screams inside balloons.
-  Only its letter strokes are kept. It is never trusted to restore art or to translate.
+  Only its letter strokes are kept. It is never trusted to translate, and restores art only through `restore --model redraw`, which measures what comes back against the page.
 - **Real fonts** set dialogue that is printed type in the source, so it is verbatim by
   construction. Small handwritten asides are set in a handwriting face too.
 
@@ -54,9 +54,9 @@ command's options. The chapter runner puts a `./mt` launcher in each page folder
 working by hand, type the path or make one.
 
 - Install from the repository root: `pip install -e .` (numpy, OpenCV, Pillow), and
-  `pip install -e ".[restore]"` for torch if art is restored on this machine. `mt doctor`
+  `pip install -e ".[restore]"` for torch if art is restored on this machine. Use that same Python for scripts of your own; a computer's default `python3` often has no numpy. `mt doctor`
   says what is missing and makes no paid call.
-- `restore` downloads the LaMa weights once (about 200 MB) to `~/.cache/manga-localize/`.
+- `restore` downloads the LaMa weights once (about 200 MB) to `~/.cache/manga-localize/` (another folder: `MT_CACHE`, the same for everything that runs on this computer).
   The default is a manga-tuned model; `--model big-lama` is the general one (the two
   scored about the same on cases with known art). Restoring on another machine:
   `docs/compute.md`.
@@ -81,6 +81,7 @@ by expanding a variable.
 | | `probe --at "x,y"` | what is at a page point, before it is used as a seed or a pick: grey level, ink or paper, distance to the nearest stroke, inside which masks; `--out` draws the point on a view |
 | clean | `balloons --regions` | every balloon in one go: finds lettering and interior, paints out, writes masks and `job.json` (BUBBLES.md) |
 | | `restore --mask` | LaMa: erase under the mask, continue the art |
+| | `restore --mask --model redraw` | the same where the lettering stood on dense line art (rubble, leaves, hatching, a crowd): the image model carries the drawing on, and only what is under the mask is taken, in the page's own tones and grain |
 | | `fill --mask` | flat tone (white balloon paper, a black burst) |
 | | `whiten`, `deyellow` | scan grain in an area meant to be white; an uneven paper cast on a colour story page |
 | | `paint --ops` | hand painting: lines, polygons, clone-stamp, restore-from-source |
@@ -93,8 +94,12 @@ by expanding a variable.
 | check | `diff a b --allow` | did anything change outside the masks you declared |
 | | `check [--interiors masks]` | old lettering left behind, art whited out, blank patches where art should continue; with `--interiors`, ink inside a balloon that is not the new lettering |
 | | `lint job.json --page final.png` | faults a rule can name, in the English (punctuation, spacing, forced breaks, dropped figures) and in the set lettering (overlap, on the outline, squeezed, tight lines, uneven sizes) |
-| | `sfxstyle` | does a new effect match the one it replaces: footprint, fill, stroke weight |
+| | `sfxstyle` | does a new effect match the one it replaces: footprint, fill, stroke weight, colour |
 | | `secondread`, `readback` | what another model family sees on the page; whether an English effect reads in English order |
+| | `again` | parts of the page that are the very picture of a page already finished in this series (title card, memory, recap): finds them (`prep` does so by itself) and takes the finished lettering over |
+| | `look`, `look save NAME` | the series' looks for lettering that comes back, with pictures, shared at once with everybody lettering it |
+| | `sizes PAGE…` | the size of every ordinary line on several pages side by side, and which stand apart although the original prints them alike |
+| | `earlier CHAPTER:PAGE`, `earlier --find WORD` | a page of the book before yours, original beside English, or every earlier line with a word |
 | | `stylecheck CHAPTER` | which style or face each page of a chapter used, and where pages disagree |
 
 **How large a view is.** A picture you open is not always the size it was written: a
@@ -209,6 +214,13 @@ the English word it happens to mean. Signs and title cards that carry the story 
 game's title on a screen) are translated.
 
 ### 3. Sound effects
+0. **Typed or drawn?** Compare the same character in two effects at 3x. If it has the same
+   shape both times, with even strokes on an even baseline, the source set it in a font, as
+   webtoons mostly do with small sounds. Then set the English in type as well: one style for
+   all of them (`effect-typed` in styles.json), `mt letter` on the cleaned art, letters about
+   as tall as the source's characters even where the word runs wider than they did. The steps
+   below are for lettering that was drawn by hand. An image model asked for a word 15 px high
+   gives a different hand each time, and smaller than the source.
 1. **Stroke mask, per effect.** `ink SRC --box … --min-stroke 5 --tips 12 --dilate 3
    --preview v.png`. Look at the numbered preview and re-run with `--keep-ids` /
    `--drop-ids`; cut a stroke free of hair or a burst with `--poly`. Ids belong to one
@@ -274,6 +286,51 @@ game's title on a screen) are translated.
      shapes`, which carries each letter across whole (line, tone body, white edge); a
      stray is removed with `--exclude`, since touching letters come as one shape;
    - see-through letters (an outline only): `--no-fill`.
+   - **colour art** (a glow, a gradient, a blur, letters that cross a balloon's edge or lie
+     over a see-through balloon): `--composite changed`, prompt from
+     `prompts/sfx-replace-colour.txt`. Give `--mask` as a rough box `x0,y0,x1,y1` round the
+     old and the new word: no stroke mask, no cleaned plate. The model removes the old word
+     and draws the new one in one call, and all it changed there comes across whole, glow
+     and soft edges included, while the art between and around the letters stays the page's
+     own pixels. Do not cut the reply out along the old strokes (`hull`): English letters
+     stand elsewhere, and come back in slices. Before writing the prompt, zoom in and name
+     every layer behind the word, front to back, for the model has to continue each of
+     them. A small or repeated effect is better set in type with `"glow"` and `"gradient"`
+     (Styling a region) on art mended with `mt restore`. Longer texts too: the image model
+     spells short words well and long or mirrored ones badly ("Raader's"). A system window is
+     therefore set in the `system` face, `"mirror": true` when it is seen from behind; flip
+     your crop to read it.
+   - **letters smeared by speed** (edges fade in one direction and stay sharp in the other):
+     look for it before you write the prompt; `mt blur SOURCE --mask <source strokes>` says
+     which way and how far. Asked for motion blur, an image model gives a soft edge all round
+     or brush streaks. So have the word drawn with crisp edges, and then
+     `mt blur SOURCE --mask <source strokes> --page DRAWN --letters model/<tag>.letters.png
+     --out FINAL` smears it as the original is, colour and outline together. It makes the
+     ground behind the word itself, in seconds and at no cost (`--plate` if you have it).
+     A cry set in type takes `"motion": {"angle": 90, "length": 11}`.
+   - **the ink's own colour**: `mt recolour SOURCE --mask <source strokes>` measures the
+     rim and the ink; put those codes in the request. Judged by eye, a plain white rim was
+     asked for as "ivory" and came back cream. If the drawn word is a little off all the
+     same, the command with `--page FINAL --letters model/<tag>.letters.png --out FINAL`
+     shifts it at no cost. Ink that fades from one colour to another it only reports.
+   - **an effect that lies across a text** (a chime over a status window, a crash over a
+     caption): build it in the artist's layers. Asked for both at once, the image model
+     avoids the overlap: it pushes the text into a corner or makes it smaller, and its
+     lettering is a little different each time. So: (1) one `--composite changed` call that
+     takes the text away, leaves the windows empty and draws the effect where it stood;
+     (2) a second call on that result that takes the effect away, which gives the plate;
+     (3) the text set with `mt letter` on the plate, each block with its middle where the
+     source's was and at the source's size, also where the effect will hide part of it;
+     (4) `mt over LETTERED --plate PLATE --drawn FIRST --out FINAL` lays the effect back on
+     top. A window that covers part of another window's text goes over it the same way:
+     letter the lower one first, then `mt over … --drawn PLATE --mask X0,Y0,X1,Y1`
+     (`--strength 0.7` where the text shows through). Then compare with the source: the
+     same words half covered, by about as much, nothing moved aside.
+   - **an effect that comes back** (the same chime in every chapter): save the
+     first good one with `mt look save ding --page final.png --box … --en DING --when …`, and
+     draw the next with `mt edit … --look ding`: its picture goes along as a reference for
+     the letters, while place, size, slant and colours come from the page. Without it every
+     chapter gets a new hand.
 5. **The footprint is part of the style.** Measure the source effect's whole box,
    including long-vowel bars, trailing small characters and marks, and make the
    English cover that ground. A tall effect stays tall. Elongation in the source
@@ -298,8 +355,8 @@ game's title on a screen) are translated.
    stroke in.
 8. **Prove it matches.** After each effect run
    `sfxstyle --source SRC --final <page> --glyph <source stroke mask> --letters model/<tag>.letters.png`.
-   It fails on SMALLER (under 80% of the source's span), THICKER, FILL CHANGED and
-   STROKES EVENED OUT. Fix every failure by laying the English out again; a sentence in
+   It fails on SMALLER (under 80% of the source's span), THICKER, FILL CHANGED,
+   STROKES EVENED OUT and COLOUR OFF (its line has the command that mends it). Fix every failure by laying the English out again; a sentence in
    the report does not clear one.
 9. **Every effect.** A page with effects still in Japanese is not finished. If you
    run out of budget, say which remain; do not present the page as done.
@@ -392,7 +449,7 @@ under 8 px (at a page about 1170 px high) TOO SMALL. It prints UNDERSIZED only w
 the line is far under its source's size AND another setting it can compute itself is
 clearly larger (other breaks, or one hyphen break of the longest word); the line names
 that setting and its size, and the page is not finished until it is taken. Where
-nothing sets the line larger it prints "small for its source ... Deliver it": that is
+nothing sets the line larger it prints "small for its source ... but as large as this space": that is
 not a warning, and rewording away from the meaning to clear it is wrong. Both are
 fields of the letter report (`undersized`, `small_for_source`, `remedy`). It narrows type to 95% or 90% of
 its width when that is what a line needs, and no further: narrower than that the
@@ -417,7 +474,11 @@ the shape or add `center_on`, then look at `--debug`.
 **Lettering on a surface (a signboard, a wall, a van's side, a banner, a book cover).**
 Type that lies on something in the scene takes that thing's angle: it turns with it,
 leans with it and narrows with it as it recedes. Level type on a board drawn at an angle
-looks pasted on. Such a region gets a `"quad"` instead of a `"shape"`: the four page
+looks pasted on. The same goes for a floating window or a screen that leans away: when its
+left and right edges are not parallel, the letters on the left lean one way and those on
+the right the other, and text set straight reads as lying on the page and not in the
+window. Take the four corners of the window's frame, and `"within"` for the part the text
+fills; it goes together with `"mirror"` and `"glow"`. Such a region gets a `"quad"` instead of a `"shape"`: the four page
 points where the corners of the TEXT's own rectangle land, in the text's frame
 (top-left, top-right, bottom-right, bottom-left as a reader of it names them). The
 typesetter lays the text out flat and projects it. One description covers a turn, a
@@ -429,6 +490,9 @@ slant and a true tilt.
    edges? Parallel to each other but turned: turned. Not parallel to each other (the
    characters get smaller or closer along the board): perspective. If in doubt, measure:
    `mt quad source.png --mask masks/<its stroke mask>.png` prints which it is.
+   Say also which way up the writing stands in the drawing (`"way_up"`: upright, on its
+   head, tops to the right, tops to the left) and whether its line bends: that is what
+   gets lost, and a reader sees it at once.
 2. Erase as usual: a stroke mask of the lettering, in the page's one `restore` (a plain
    white or black board: `fill`).
 3. Corners. Normally `"quad": "auto"` with `"like": "masks/<stroke mask>.png"`: the
@@ -440,7 +504,24 @@ slant and a true tilt.
    LOOK at the preview: the pink grid must lie on the surface, its lines along the board's
    own edges; TL must be where the first letter's top-left goes.
 4. Direction. The quad is in the text's frame. Text that runs DOWN a surface (letters on
-   their side, tops to the right): `"turn": 90`; running UP it: `"turn": 270`. A short
+   their side, tops to the right): `"turn": 90`; running UP it: `"turn": 270`. Upside down
+   in the drawing (a newspaper on the ground, a page the person opposite is reading):
+   `"turn": 180`, and the English stands on its head too. The drawing says how that paper
+   lies, and English the right way up on it looks stuck on. Afterwards hold the finished
+   sign beside the original: the same way up, the same end first? A surface that BENDS
+   (a page lying over rubble, a flag, a label round a bottle): with `"like"` the tool reads
+   the bend off the source's own letters and the English follows it (`letter` prints
+   "bent"; `"bend": false` keeps it stiff). Where it misses the bend or gets it wrong,
+   read points along the text's own top and bottom edges, both from its
+   first letter to its last, `mt quad source.png --top "x,y;x,y;…" --bottom "x,y;x,y;…"
+   --out work/s1.quad.json --preview views/s1.quad.png`, and the letters follow the bend;
+   for a text on its head the top edge is the lower one on the page. What makes such a line
+   look printed there and not laid over it: letters that fill the band from edge to edge
+   as the source's characters do (capitals, a face of the source's weight, `"stretch"`,
+   a few pixels of `"surface_margin"`), the source's own colour and grain (taken from it
+   by itself; letters the artist filled with dots or hatching inside an outline are filled
+   with that same print, so leave `"fill"` out there), and only the letters erased, so that the band keeps
+   its drawn edges. A short
    name on a tall board is neither: it is STACKED, one upright letter a row, as such
    boards are lettered, `"stack": true` (chosen automatically for a word of up to 12
    letters on a surface more than 2.2 times as tall as wide). Follow what the source did:
@@ -453,6 +534,31 @@ slant and a true tilt.
    fill a wide board both ways; stacked letters are widened to the board automatically
    (`"max_stretch"`, default 2.2). `"fill": "auto"` and `"stroke": {"width": 2, "color":
    "auto"}` work as elsewhere.
+   HOLLOW letters, drawn as an ink line with the bare board inside (common on shop signs in a
+   line drawing): `"hollow": true`, no `fill` and no `stroke`. The line takes the source's
+   width and ink from `"like"` and wanders a little, as a pen does. A dark fill with an even
+   outline in their place reads as a grey patch. To clear such letters, or any drawn in thin
+   line on a plain or shaded board, `mt lift-ink source.png --mask masks/s1.png --out
+   work/plate.png` takes only the ink and leaves the board between the lines as the artist
+   drew it, light, wear and grain; a redrawn board comes back a shade off. The board's edges
+   and lines that run on past the letters stay; `--keep` holds one that it took all the same.
+   PLACE: give `"like"`, and a line of text is laid between the board's own drawn edges, as
+   far from each as the source's was, and leans as its strokes do; `letter` says what it
+   changed. The outline of the text alone is a poor guide to the corners: its first and last
+   characters end where they end. Then look: the foot of the letters runs with the edge of
+   the board, and there is as much board above them as the source had.
+   PARTLY HIDDEN (smoke, a figure, the panel's edge): erase the cut-off characters too, a
+   stroke of one is easily missed; give the quad of the whole name and `"clip"`, the part in
+   sight (a mask, a box or outline points), so that the letters go behind what stands in
+   front. When the reader has just seen the sign whole, that is enough: no small word beside.
+   At a panel's edge the board goes on behind the frame. Its hidden corners lie where its own
+   edges would run on to (points outside the panel are fine), and the text keeps the lines
+   and the size the original has: two columns with the second half out of sight stay two
+   lines, the second one cut through its letters. The whole name shrunk into the strip in
+   sight looks like a label pasted on. Keep enough in view that the sign can still be read:
+   the word that matters goes in the line that is whole. `letter` says STOPS SHORT when the
+   original is cut by a border and the English is not, and OFF THE BOARD when a side of the
+   text runs 4 degrees or more off the drawn edge beside it.
 7. `letter` prints, for each such region, the surface size, the letter height and
    warnings: NOT WHERE THE SOURCE LETTERING WAS (corner order or a missing `within`), a
    TALL surface lettered across its width, lettering that spans little of its place, and,
@@ -462,6 +568,9 @@ slant and a true tilt.
 A hand-drawn or decorated title (brush lettering with its own look) that carries the
 story is still an `edit` with the image model; say in the prompt that the lettering lies
 on the surface and recedes with it. `quad` is for lettering that was TYPE on a surface.
+Look at a logo at 3x for things drawn into it: a column standing for a stroke, a star for a
+dot, a leaf on the last letter. They are half of what the title says, and plain type loses
+them; have the same thing drawn into the English word, on a letter whose shape allows it.
 
 ### 6. Check
 1. `diff SRC work/clean.png --allow <stroke masks, letters masks, fill masks> --grow 7`
@@ -618,12 +727,13 @@ in `fonts/`, one folder per family with its licence file.
 | `shout` | bold speech in a balloon | Sriracha |
 | `heavy` | a scream, the heaviest type on the page | Luckiest Guy |
 | `scream` | a scream drawn as display lettering | Bangers |
-| `sign` | printed signs, labels, screens | Comic Neue Bold (a bold sans-serif installed on the machine is preferred) |
+| `sign` | printed signs, labels, screens | Barlow Semi Condensed SemiBold |
 | `heavy-round`, `heavy-condensed` | other heavy sources | Lilita One, Anton |
 | `thought`, `narration` | thought balloons, captions | Comic Neue Bold Italic, Comic Neue Bold |
 | `serif`, `serif-bold` | narration or documents set in mincho; never speech | Shippori Mincho (one weight; a bold serif installed on the machine is preferred for `serif-bold`) |
 | `round`, `round-heavy` | rounded, soft type | Comic Neue Bold, Chewy |
 | `hand`, `hand-bold`, `hand-thin`, `hand-messy` | small handwritten asides | Patrick Hand, Kalam Bold, Shadows Into Light Two, Gloria Hallelujah |
+| `system` | the squarish type of game and status windows | Saira Semi Condensed, usually with a `"glow"`, `"caps": false` |
 | `sfx`, `brush`, `marker`, `scrawl`, `outline`, `horror` | effects set in type | Bangers, Knewave, Permanent Marker, Rock Salt, Londrina Outline, Creepster |
 
 Any file name works as a `"font"` too, and a job can remap roles with `"fonts": {"shout": "LuckiestGuy-Regular.ttf"}`.
@@ -657,6 +767,21 @@ Styling a region:
   merges into a white slab behind the block, which is an invented enclosure. The
   source's halo is a thin outline round each character: about 2 px, on type large
   enough that art still shows between the lines.
+- `"weight": 0.35`: every stroke that much fatter on each side, in page pixels, fractions
+  included. Webtoons print speech in a fairly bold upright sans; a regular comic face looks
+  pale beside it, and its bold is often slanted and reads as shouting. Set the weight once in
+  the `speech` style and compare a balloon with the original at 2x.
+- Colour comics: letters that glow, fade or shade. All of these are free and exact, where an
+  image call is neither, so narration with a glow, a system window or a small repeated effect
+  is set in type and looks the same every time:
+  `"gradient": ["#0b1c44", "#2f7fd6"]` (down the block; `"gradient_to": "right"` or degrees),
+  `"glow": {"color": "#59b8ff", "width": 6, "strength": 1}` (a list sets several),
+  `"shadow": {"color": "#000", "dx": 2, "dy": 3, "blur": 2, "strength": 0.6}`,
+  `"motion": {"angle": 90, "length": 11}` (smeared by speed; `mt blur` measures it),
+  `"soften": 1` (out of focus, px), `"opacity": 0.8`, `"mirror": true` (writing seen from
+  behind). Read colour, width and strength off a 3x crop of the original, and compare the
+  two crops afterwards. `"streak": {"length": 9, "strength": 0.5}` smears the letters up and down, as on a flickering screen. A look that returns is made once: `mt look` shows what the series has, `mt look save` adds one with its picture, and every page and chapter then has the same. Give a glow only
+  where the original has one.
 - `"rotate"`: degrees, in both fit and place modes, for asides and banners drawn on a
   slant. A slanted banner or caption strip is lettered along its slant, in a face as
   heavy as the source's, not as two small upright lines.
@@ -691,7 +816,12 @@ perspective; with it go `"within"`, `"turn"`, `"stack"`, `"stretch"`, `"surface_
 (section 5, Lettering on a surface). Example:
 `{"id": "s1", "ja": "…", "text": "Harbor Clinic", "like": "masks/s1.text.png", "quad": "auto", "font": "serif-bold"}`
 
-`shape` is `mask`, `ellipse`, `box` or `poly`. `"lines": ["A", "B"]` forces breaks. A
+`shape` is `mask`, `ellipse`, `box` or `poly`. `"lines": ["A", "B"]` forces breaks.
+`"align": "left"` (or `"right"`) lines the text up on that side; never pad lines with spaces
+for it. English in a balloon is set centred, also where the original was not. Line it up where
+the original runs along a straight edge: a balloon cut off by the side of its panel, with the
+lines starting at the cut (give it `"center"` so that the edge of the text keeps the
+original's distance from the panel line), a letter, a list, a chat or a screen. A
 region with `"mode": "place"` (centre, size, rotate, shear, stroke, jitter) letters a
 sound effect with a font: the model-free fallback on flat ground. A region with
 `"mode": "gloss"` (`beside`, `why`, and optionally `at`, `panel`, `size`) leaves the
@@ -705,7 +835,7 @@ list to re-read before reporting.
 - **Never invent a container.** No box or plate behind text; shorten the English.
 - **Never clip the model's letters.** Cutting strokes at a mask edge, or wiping
   rectangles to remove ticks, bites chunks out of letters. Take components whole.
-- **Never take the image model's background.** It redraws; lines go pale or vanish
+- **Never take the image model's background from an `edit`.** (`restore --model redraw` is the way to ask it for one.) It redraws; lines go pale or vanish
   where the old lettering sat. Restore with LaMa, then add only the new strokes.
 - **Never let the image model translate.** Give it the exact English.
 - **Match the medium, not the container.** Printed type → font. Large hand-drawn

@@ -43,13 +43,25 @@ def save_rgb(arr: np.ndarray, path: str) -> None:
     _atomic(path, lambda tmp: Image.fromarray(np.ascontiguousarray(arr)).save(tmp))
 
 
+_MASKS: dict = {}
+
+
 def load_mask(path: str, shape: tuple[int, int] | None = None) -> np.ndarray:
     """Boolean mask, True = selected. Must match the page size when shape is given."""
     if not os.path.exists(path):
         die(f"no such mask: {path}")
-    m = np.array(Image.open(path).convert("L")) > 127
-    if shape is not None and m.shape != tuple(shape):
-        die(f"mask {path} is {m.shape[1]}x{m.shape[0]}, page is {shape[1]}x{shape[0]}")
+    st = os.stat(path)
+    key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+    if key not in _MASKS:                                # one command may ask for the same mask fifty times; only its set part is kept
+        m = np.array(Image.open(path).convert("L")) > 127
+        b = bounds(m)
+        _MASKS[key] = (m.shape, b, m[b[1]:b[3], b[0]:b[2]].copy() if b else None)
+    size, b, part = _MASKS[key]
+    if shape is not None and size != tuple(shape):
+        die(f"mask {path} is {size[1]}x{size[0]}, page is {shape[1]}x{shape[0]}")
+    m = np.zeros(size, bool)                             # the caller's own copy: some are written into
+    if b:
+        m[b[1]:b[3], b[0]:b[2]] = part
     return m
 
 
@@ -125,16 +137,44 @@ def disk(radius: float) -> np.ndarray:
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
 
 
+def bounds(m: np.ndarray, pad: int = 0):
+    """(x0, y0, x1, y1) of what is set in a mask, `pad` wider but inside the page; None for an empty one. One balloon is a
+    fiftieth of a page: work on masks goes over this part of them only."""
+    rows = np.flatnonzero(m.any(1))
+    if not len(rows):
+        return None
+    y0, y1 = int(rows[0]), int(rows[-1]) + 1
+    cols = np.flatnonzero(m[y0:y1].any(0))
+    return max(0, int(cols[0]) - pad), max(0, y0 - pad), min(m.shape[1], int(cols[-1]) + 1 + pad), min(m.shape[0], y1 + pad)
+
+
+def nz(m: np.ndarray):
+    """np.nonzero of a page-size mask, looking only inside its bounds: the same rows and columns in the same order."""
+    b = bounds(m)
+    if b is None:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    ys, xs = np.nonzero(m[b[1]:b[3], b[0]:b[2]])
+    return ys + b[1], xs + b[0]
+
+
+def _morph(op, m: np.ndarray, px: float, pad: int) -> np.ndarray:
+    out, b = np.zeros(m.shape, bool), bounds(m, pad)
+    if b is not None:
+        x0, y0, x1, y1 = b
+        out[y0:y1, x0:x1] = op(m[y0:y1, x0:x1].astype(np.uint8), disk(px)) > 0
+    return out
+
+
 def dilate(m: np.ndarray, px: float) -> np.ndarray:
     if px <= 0:
         return m
-    return cv2.dilate(m.astype(np.uint8), disk(px)) > 0
+    return _morph(cv2.dilate, m, px, max(1, int(round(px))))
 
 
 def erode(m: np.ndarray, px: float) -> np.ndarray:
     if px <= 0:
         return m
-    return cv2.erode(m.astype(np.uint8), disk(px)) > 0
+    return _morph(cv2.erode, m, px, 2)                   # a rim of unset pixels, where the page has one, so the crop's edge is no paper edge
 
 
 def fill_holes(m: np.ndarray, max_area: int | None = None) -> np.ndarray:
@@ -144,14 +184,11 @@ def fill_holes(m: np.ndarray, max_area: int | None = None) -> np.ndarray:
     h, w = m.shape
     border = set(np.unique(labels[0, :])) | set(np.unique(labels[-1, :]))
     border |= set(np.unique(labels[:, 0])) | set(np.unique(labels[:, -1]))
-    out = m.copy()
-    for i in range(1, n):
-        if i in border:
-            continue
-        if max_area is not None and stats[i, cv2.CC_STAT_AREA] > max_area:
-            continue
-        out[labels == i] = True
-    return out
+    hole = np.ones(n, bool)
+    hole[[0, *(int(i) for i in border)]] = False
+    if max_area is not None:
+        hole &= stats[:, cv2.CC_STAT_AREA] <= max_area
+    return m | hole[labels]
 
 
 def sha256_file(path: str) -> str:

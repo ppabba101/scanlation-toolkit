@@ -10,15 +10,20 @@ it can be wrong.
 """
 from __future__ import annotations
 
+import hashlib
+import subprocess
+import time
 import io
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
 
+import cv2
 import numpy as np
 from PIL import Image
 
-from . import chat
+from . import chat, way
 from .common import die, load_rgb, write_json
 from .view import ruler_view
 
@@ -79,14 +84,112 @@ def _boxes(o, out, base="."):
             _boxes(v, out, base)
 
 
+def kept_beside(image: str) -> str | None:
+    """Where the answers about a page's finished picture are kept (its work folder), or None when it has none. An agent runs
+    all checks again after each mend, five to seven times a group, and most of the page is the same picture as before."""
+    d = os.path.join(os.path.dirname(os.path.abspath(image)), "work")
+    on = os.environ.get("MT_KEEP_ANSWERS") == "1" or os.path.exists(os.path.join(os.path.dirname(os.path.dirname(d)), "keep-answers"))      # a file in the group's folder turns it on; on trial since 2026-12-23
+    return os.path.join(d, "asked") if on and os.path.isdir(d) and os.environ.get("MT_ASK_AGAIN") != "1" else None
+
+
+def _ahead_file(jpeg: bytes, model: str, page_dir: str) -> str:
+    return os.path.join(page_dir, "work", "ahead-" + hashlib.md5(jpeg + f"{way.asks_for_text(PROMPT)}|{model}".encode()).hexdigest()[:16] + ".json")
+
+
+def _readings(text: str) -> list:
+    """What an answer says stands on the page, from its text alone."""
+    return re.findall(r'"(?:ja|' + way.FIELD + r')"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
+
+
+def _ask_page(a, jpeg: bytes) -> dict:
+    """One look at a page. An answer in Japanese about a page in another language is asked for once more."""
+    prompt = way.asks_for_text(PROMPT)
+    reply = chat.ask(a.model, prompt, jpeg, a.timeout, "secondread")[0]
+    if way.translated(_readings(chat.text_of(reply))):
+        again = f"\nAn earlier answer gave this page's text in Japanese translation. The page is in {way.language()}: copy what stands on it."
+        reply = chat.ask(a.model, prompt + again, jpeg, a.timeout, "secondread")[0]
+    return reply
+
+
+def _read_page(a, jpeg: bytes) -> dict:
+    """The reader's answer for this page: the one asked for ahead of time if there is one (waited for while it is on
+    its way), else asked now. An answer made ahead is used once: asking again about the same page is a new look."""
+    f = _ahead_file(jpeg, a.model, os.path.dirname(os.path.abspath(a.image)))
+    end = time.time() + a.timeout
+    while os.path.exists(f + ".going") and time.time() - os.path.getmtime(f + ".going") < a.timeout + 30 and time.time() < end:
+        time.sleep(0.5)
+    if os.path.exists(f):
+        try:
+            reply = json.load(open(f))
+            os.replace(f, f + ".used")
+            return reply
+        except (OSError, ValueError):
+            pass
+    keep = kept_beside(a.image) if os.path.basename(a.image) != "source.png" else None       # the finished page: the same picture is not read twice
+    k = os.path.join(keep, "page-" + os.path.basename(f)) if keep else None
+    if k and os.path.exists(k):
+        try:
+            return json.load(open(k))
+        except (OSError, ValueError):
+            pass
+    reply = _ask_page(a, jpeg)
+    if k and re.search(r"\[.*\]", chat.text_of(reply), re.S):
+        try:
+            os.makedirs(keep, exist_ok=True)
+            with open(k + ".new", "w") as out:
+                json.dump(reply, out)
+            os.replace(k + ".new", k)
+        except OSError:
+            pass
+    return reply
+
+
+def _others_ahead(a) -> None:
+    """An agent with several pages asks for them one after the other and waits each time (10-50 s a page, minutes on a
+    slow line). So the first page asked for starts the reads of its sister folders too, each in a process of its own.
+    Off with MT_READ_AHEAD=0."""
+    here = os.path.dirname(os.path.abspath(a.image))
+    if os.environ.get("MT_READ_AHEAD") == "0" or os.path.basename(a.image) != "source.png":
+        return
+    up = os.path.dirname(here)
+    for name in sorted(os.listdir(up)):
+        d = os.path.join(up, name)
+        if d == here or not (os.path.exists(d + "/mt") and os.path.exists(d + "/source.png") and os.path.isdir(d + "/work")):
+            continue
+        if os.path.exists(d + "/work/secondread.json") or any(x.startswith("ahead-") for x in os.listdir(d + "/work")):
+            continue
+        subprocess.Popen(["./mt", "secondread", "source.png", "--out", "work/unused.json", "--ahead", "--model", a.model, "--scale", str(a.scale), "--timeout", str(a.timeout)],
+                         cwd=d, env=dict(os.environ, MT_READ_AHEAD="0"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def _ahead(a, jpeg: bytes) -> None:
+    f = _ahead_file(jpeg, a.model, os.path.dirname(os.path.abspath(a.image)))
+    try:
+        os.close(os.open(f + ".going", os.O_CREAT | os.O_EXCL))
+    except FileExistsError:
+        return
+    try:
+        reply = _ask_page(a, jpeg)
+        with open(f + ".new", "w") as out:
+            json.dump(reply, out)
+        os.replace(f + ".new", f)
+    except chat.ChatError:
+        pass                                                # the page's own command asks again
+    finally:
+        os.remove(f + ".going")
+
+
 def cmd_secondread(a) -> None:
     img = load_rgb(a.image)
     h, w = img.shape[:2]
     view = ruler_view(img, 0, 0, a.scale, 100, False)
     buf = io.BytesIO()
     view.convert("RGB").save(buf, "JPEG", quality=90)
+    if getattr(a, "ahead", False):
+        return _ahead(a, buf.getvalue())
+    _others_ahead(a)
     try:
-        reply, _ = chat.ask(a.model, PROMPT, buf.getvalue(), a.timeout, "secondread")
+        reply = _read_page(a, buf.getvalue())
     except chat.ChatError as e:
         die(f"second reader call failed ({a.model}): {e}")
     text = chat.text_of(reply)
@@ -108,7 +211,7 @@ def cmd_secondread(a) -> None:
         if not raw:
             die("the second reader did not return a usable JSON list:\n" + text[:400])
     pieces = []
-    for p in raw:
+    for p in map(way.as_kept, raw):
         b = p.get("box") if isinstance(p, dict) else None
         if not (isinstance(b, list) and len(b) == 4):
             continue
@@ -147,7 +250,7 @@ def cmd_secondread(a) -> None:
 # nothing checked that it did: the two files stayed in the page folder and reached no one.
 
 FINAL_READS = ("secondread-final.json", "final.read.json")       # the names the briefs give the read of a finished page
-_CJK = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff01-\uff9f]")
+_CJK = re.compile("[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff01-\uff9f]")
 
 
 def _saved_pieces(path: str) -> tuple:
@@ -264,6 +367,43 @@ def reading_orders(letters: list) -> dict:
     return {"rows": row_text, "across": "".join(c for c, _ in sorted(items, key=lambda t: cx(t[1])))}
 
 
+def in_lines(word: str, letters: list) -> bool:
+    """Several words on slanted lines, one under the other (the name of an attack across a picture). The lines overlap in height from end to end, so
+    `reading_orders` runs them together. True when the letters, as they were listed, spell the words and an eye going over the page would meet them so:
+    every word runs left to right along a straight line no steeper than 45 degrees, and each lies under the one before it, or after it on the same line."""
+    words = [w for w in (_letters_only(x) for x in str(word).split()) if w]
+    got = []
+    for l in letters:
+        c = _letters_only(l.get("ch", "")) if isinstance(l, dict) else ""
+        try:
+            x0, y0, x1, y1 = (float(v) for v in l["box"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if c:
+            got.append((c[0], (x0 + x1) / 2, (y0 + y1) / 2, abs(y1 - y0)))
+    if len(words) < 2 or max(map(len, words)) < 3 or "".join(c for c, *_ in got) != "".join(words):
+        return False
+    lines, k = [], 0
+    for w in words:
+        part, k = got[k:k + len(w)], k + len(w)
+        x, y, h = (np.array([p[i] for p in part]) for i in (1, 2, 3))
+        if len(part) > 1 and (np.diff(x) <= 0).any():
+            return False
+        lines.append((x, y, float(np.median(h))))
+    long = max(lines, key=lambda l: len(l[0]))
+    slope = float(np.polyfit(long[0], long[1], 1)[0])                  # all lines of one lettering slant alike; a short word alone says little
+    if abs(slope) > 1:
+        return False
+    level = [y - slope * x for x, y, _ in lines]
+    if any(np.ptp(v) > 0.7 * h for v, (_, _, h) in zip(level, lines)):
+        return False
+    for (va, (xa, _, ha)), (vb, (xb, _, hb)) in zip(zip(level, lines), zip(level[1:], lines[1:])):
+        down = float(np.mean(vb) - np.mean(va))
+        if not (down >= 0.5 * min(ha, hb) or (abs(down) < 0.5 * min(ha, hb) and xb[0] > xa[-1])):
+            return False
+    return True
+
+
 def judge_reading(word: str, letters: list) -> dict:
     """OK / OUT OF ORDER / LETTERS DIFFER / NOT READ for one effect. Marks and spaces are not compared."""
     want = _letters_only(word)
@@ -278,7 +418,7 @@ def judge_reading(word: str, letters: list) -> dict:
         # several times side by side puts the next one's first or last letter into this one's crop, and on the
         # effects it was first tried on that alone made a third of the flags (PSTOMP, STOMP?, MURMURM, RMURMUR).
         return bool(want) and _squeeze(want) in _squeeze(got)
-    if same(by_rows) or same(across):
+    if same(by_rows) or same(across) or in_lines(word, letters):
         return {**out, "verdict": "OK"}
     if sorted(by_rows) == sorted(want):                   # exactly its letters, met in another order
         return {**out, "verdict": "OUT OF ORDER"}
@@ -314,11 +454,219 @@ def _effects(o, out: list) -> None:
                 _effects(v, out)
 
 
-def _ask(model: str, prompt: str, view: Image.Image, timeout: int, kind: str) -> str:
+def _ask(model: str, prompt: str, view: Image.Image, timeout: int, kind: str, keep: str | None = None) -> str:
+    """`keep`: a folder of answers. The same question about exactly the same picture is not asked twice: after a small mend
+    an agent runs a whole check again, and eight of its ten spots have not changed."""
     buf = io.BytesIO()
     view.convert("RGB").save(buf, "JPEG", quality=90)
+    f = os.path.join(keep, hashlib.md5(buf.getvalue() + f"{prompt}|{model}".encode()).hexdigest()[:20] + ".txt") if keep else None
+    if f and os.path.exists(f):
+        with open(f, encoding="utf-8") as fh:
+            return fh.read()
     reply, _ = chat.ask(model, prompt, buf.getvalue(), timeout, kind, max_tokens=3000)
-    return chat.text_of(reply)
+    text = chat.text_of(reply)
+    if f and re.search(r"[\[{].*[\]}]", text, re.S):      # only an answer that can be read is worth keeping
+        try:
+            os.makedirs(keep, exist_ok=True)
+            with open(f + ".new", "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(f + ".new", f)
+        except OSError:
+            pass
+    return text
+
+
+READERS = max(1, int(os.environ.get("MT_READERS", "6")))         # questions of one command in the air at the same time
+
+
+def last_letter_tail(letters) -> float:
+    """How many times longer the LAST letter is than the longest of the others, when it is over 1.6; else 0. A last
+    letter that long is one with the source's long stroke hanging from it (an R of 393 px after letters of 100-130)."""
+    b = [x.get("box") for x in letters or [] if isinstance(x, dict) and str(x.get("ch", "")).isalpha()
+         and isinstance(x.get("box"), list) and len(x["box"]) == 4]
+    if len(b) < 3:
+        return 0.0
+    m = [max(abs(v[2] - v[0]), abs(v[3] - v[1])) for v in b]
+    r = m[-1] / max(1.0, max(m[:-1]))
+    return round(float(r), 1) if r > 1.6 else 0.0
+
+
+LEFTOVER_PROMPT = """Each numbered row shows the same spot of a manga page twice: LEFT the Japanese original, RIGHT the finished English page. The Japanese lettering (sound effects, signs) on the left should be completely gone on the right, with the artwork restored and English lettering in its place.
+For each row, compare stroke by stroke. Is any piece of the Japanese lettering still there on the right: a stroke tip, half an outline, a hook, a dot, a long tail? Look at the same position in both halves, at the ends of long strokes and beside the English letters. Lines that belong to the drawing (faces, clothes, buildings, panel borders, balloons, screentone) are not leftovers, and neither is the English lettering or its outline. A last English letter that ends in a tapering point is the chosen style, not a leftover; it counts only when a bare spike with no letter in it hangs on for longer than the letter itself. Pieces cut off by the edge of the picture belong to other lettering: ignore them.
+Also report DAMAGED ART the same way (leftover true, and start "what" with "damage:"): where the Japanese used to be, the drawing on the right is smeared, blurred, dirty grey, wiped to blank white although the left shows tone, lines or an object there, or has shapes the artist did not draw. English lettering covering art is not damage, and nor is plain white where the left is plain white around the strokes.
+Give each leftover a size. "clear": a reader holding the page at normal size would notice it (a hook, part of a character, a dangling line, a dirty smudge). "speck": only visible because this view is enlarged (a dot, a faint pixel trace).
+Answer with JSON only: [{"row":1,"leftover":true or false,"size":"clear" or "speck","what":"few words","where":"position in the right half"}]"""
+
+
+CONFIRM_PROMPT = """LEFT: a spot on a Japanese manga page. RIGHT: the same spot on the finished English page, where the Japanese lettering was erased, the drawing repaired and English lettering added. A first reader claimed a fault: "{what}" ({where}). First readers are wrong about half the time.
+Judge what is really there. Answer JSON only: {{"kind": one of
+"leftover" (a piece of the erased Japanese stroke is still there, and it matches a stroke at the same position on the left),
+"damage" (a dirty patch, a blur, or art wiped to blank where the left shows tone, lines or an object),
+"spike" (the last English letter trails a bare spike at least one and a half times as long as the whole letter is high, or a whole Japanese bar still stands beside or below the English; letters that fill the stroke and end in a point are fine),
+"kept" (Japanese lettering that was not touched at all),
+"art" (part of the drawing, or of the English letters, including a last letter that merely ends in a point),
+"none" (nothing there),
+"noticeable": true or false (would a reader see it at normal page size, without looking for it),
+"why": "few words"}}"""
+
+
+def lettering_words(o) -> list:
+    """(id, English, box) of every sound effect and sign of an inventory: what may reach into a neighbour's picture."""
+    out: list = []
+    def walk(v) -> None:
+        for e in v if isinstance(v, list) else v.values() if isinstance(v, dict) else []:
+            if isinstance(e, dict):
+                t = e.get("en") or e.get("english") or e.get("text")
+                if isinstance(t, str) and t.strip():
+                    words[str(e.get("id"))] = " ".join(t.split())
+            if isinstance(e, (dict, list)):
+                walk(e)
+    words: dict = {}
+    walk(o); boxes: list = []; lettering_boxes(o, boxes)
+    for i, b in boxes:
+        if i in words:
+            out.append((i, words[i], b))
+    return out
+
+
+def _own(i, b, words) -> str:
+    """The English that belongs at one spot. Until 2026-12-24 the reader was not told: a hold dash that is part of DUM– was taken for a Korean bar left
+    standing, seven times in one chapter, and the agents redrew sound dashes."""
+    return next((t for n, t, w in words or [] if n == i and list(w) == list(b)), "")
+
+
+MARKS = ("A dash, a wave, dots or an exclamation mark in that English is part of it, drawn anew where the original had one: such a mark is not a leftover, "
+         "once. A second one beside it is, and so is any other stroke of the original.")
+
+
+def _neighbours(x: dict, words, m: int) -> str:
+    """The confirming reader sees one spot. On one page the strokes of a page-wide YOU CAN DO IT beside four small CHEERs
+    were called blotchy damage four times: it had no way to know that they were lettering too."""
+    x0, y0, x1, y1 = x["box"]
+    near = [t for i, t, b in words or [] if i != x.get("id") and b[0] < x1 + m and b[2] > x0 - m and b[1] < y1 + m and b[3] > y0 - m]
+    if not near:
+        return ""
+    return ("\nOther lettering of this page reaches into the picture and was translated as well: " + ", ".join(json.dumps(t, ensure_ascii=False) for t in near[:6])
+            + ". On the right, strokes that belong to those English words (often only a part of a letter, in whatever texture the artist's lettering had) are correct, and on the left so are the Japanese strokes they replaced. "
+              "Everything else is judged as before: a Japanese stroke still standing, or art smeared or wiped round it, is a fault.")
+
+
+def confirm_leftover(model: str, src: np.ndarray, fin: np.ndarray, x: dict, timeout: int, words=None) -> dict:
+    """A second, closer look at one claim. A claim it does not uphold becomes a "speck" and is not put to the agent."""
+    x0, y0, x1, y1 = x["box"]
+    m = int(max(40, 0.15 * max(x1 - x0, y1 - y0)))
+    two = [v[max(0, y0 - m):y1 + m, max(0, x0 - m):x1 + m] for v in (src, fin)]
+    k = min(3.0, 900 / two[0].shape[1], 1100 / two[0].shape[0])
+    two = [cv2.resize(v, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC) for v in two]
+    view = np.hstack([two[0], np.full((two[0].shape[0], 16, 3), (255, 0, 0), np.uint8), two[1]])
+    try:
+        own = _own(x.get("id"), x["box"], words)
+        own = f"\nThe English that belongs at this spot: {json.dumps(own, ensure_ascii=False)}. {MARKS}" if own else ""
+        text = _ask(model, CONFIRM_PROMPT.format(what=x["what"], where=x["where"]) + own + _neighbours(x, words, m), Image.fromarray(view), timeout, "leftover-confirm")
+        a = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
+        real = a.get("kind") in ("leftover", "damage", "spike") and a.get("noticeable") is True
+        return {**x, "size": "clear" if real else "speck", "kind": str(a.get("kind", ""))[:12], "why": str(a.get("why", ""))[:160]}
+    except Exception as e:  # noqa: BLE001                  # not confirmed is not cleared: the claim stands
+        return {**x, "confirm_error": str(e)[:120]}
+
+
+def lettering_boxes(o, out: list) -> None:
+    """(id, box) of every sound effect and sign an inventory lists with a box on the source page."""
+    if isinstance(o, list):                                  # an inventory written as a plain list is as good as one with sections; until
+        o = {"items": o}                                     # 2026-12-22 it gave no box at all and the leftover check looked at nothing, silently
+    if isinstance(o, dict):
+        for k, v in o.items():
+            named = any(n in k.lower() for n in ("effect", "sfx", "sign"))
+            for e in v if isinstance(v, list) else []:
+                if not isinstance(e, dict):
+                    continue
+                kind = " ".join(str(e.get(n, "")) for n in ("kind", "type", "category")).lower()
+                b = e.get("box")
+                if (named or any(n in kind for n in ("effect", "sfx", "sound", "sign"))) and isinstance(b, list) and len(b) == 4 \
+                        and all(isinstance(x, (int, float)) for x in b) and b[2] > b[0] and b[3] > b[1]:
+                    out.append((str(e.get("id", f"item{len(out) + 1}")), [int(x) for x in b]))
+            if isinstance(v, dict):
+                lettering_boxes(v, out)
+
+
+def leftover_sheet(src: np.ndarray, fin: np.ndarray, boxes: list) -> np.ndarray:
+    """One numbered row per box: the source and the finished page at the same spot, side by side."""
+    rows = []
+    for i, (x0, y0, x1, y1) in enumerate(boxes, 1):
+        m = int(max(30, 0.15 * max(x1 - x0, y1 - y0)))
+        two = [v[max(0, y0 - m):y1 + m, max(0, x0 - m):x1 + m] for v in (src, fin)]
+        k = min(3.0, 700 / two[0].shape[1], 620 / two[0].shape[0])
+        two = [cv2.resize(v, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC) for v in two]
+        row = np.full((two[0].shape[0] + 34, 1430, 3), 255, np.uint8)
+        cv2.putText(row, f"ROW {i}", (6, 26), 0, 0.9, (255, 0, 0), 2)
+        row[34:, :two[0].shape[1]] = two[0]
+        row[34:, 715:715 + two[1].shape[1]] = two[1]
+        rows.append(row)
+    return np.vstack(rows)
+
+
+def find_leftovers(model: str, src: np.ndarray, fin: np.ndarray, items: list, timeout: int, words=None, keep: str | None = None) -> list:
+    """Pieces of the Japanese still standing, by the reader's eye: [{"id", "box", "what", "where"}]; an "error" entry
+    where it could not be asked. The pixel check cannot tell a stroke the mask missed from the art beside it."""
+    out = []
+    # Lettering that was never touched (a shop sign, print on a page someone holds) was left on purpose or not begun; either
+    # way it is no leftover stroke. 77 flags of this kind drowned the real ones on 2026-12-22.
+    todo = []
+    for i, (x0, y0, x1, y1) in items:
+        a, b = (v[max(0, y0):y1, max(0, x0):x1].astype(np.int16) for v in (src, fin))
+        if a.size and float((np.abs(a - b).max(2) > 40).mean()) < 0.01:
+            out.append({"id": i, "box": [x0, y0, x1, y1], "size": "untouched", "what": "exactly as in the source", "where": ""})
+        else:
+            todo.append((i, [x0, y0, x1, y1]))
+    # What was already judged and looks exactly the same now is not asked again (see _ask): only what changed since, or is new.
+    def name(i, b) -> str:
+        m = int(max(40, 0.15 * max(b[2] - b[0], b[3] - b[1])))
+        h = hashlib.md5(f"{LEFTOVER_PROMPT}|{CONFIRM_PROMPT}|{MARKS}|{_own(i, b, words)}|{model}|{b}".encode())
+        for v in (src, fin):
+            h.update(np.ascontiguousarray(v[max(0, b[1] - m):b[3] + m, max(0, b[0] - m):b[2] + m]).tobytes())
+        return os.path.join(keep, "left-" + h.hexdigest()[:20] + ".json")
+    items = []
+    for i, b in todo:
+        try:
+            with open(name(i, b)) as fh:                         # keep=None: no folder, so nothing is found
+                out += [{"id": i, "box": b, **x} for x in json.load(fh)]
+        except (OSError, ValueError, TypeError):
+            items.append((i, b))
+
+    def ask(part: list) -> list:
+        got = []
+        try:
+            own = [f"row {n}: {json.dumps(t, ensure_ascii=False)}" for n, (i, b) in enumerate(part, 1) if (t := _own(i, b, words))]
+            own = f"\nThe English that belongs in each row: {'; '.join(own)}. {MARKS}" if own else ""
+            text = _ask(model, LEFTOVER_PROMPT + own, Image.fromarray(leftover_sheet(src, fin, [b for _, b in part])), timeout, "leftover")
+            m = re.search(r"\[.*\]", text, re.S)
+            for r in json.loads(m.group(0)) if m else []:
+                n = r.get("row") if isinstance(r, dict) else None
+                if isinstance(n, int) and 1 <= n <= len(part) and r.get("leftover") is True:
+                    got.append({"id": part[n - 1][0], "box": part[n - 1][1], "what": str(r.get("what", ""))[:120], "where": str(r.get("where", ""))[:160],
+                                "size": "speck" if str(r.get("size", "")).lower() == "speck" else "clear"})
+        except Exception as e:  # noqa: BLE001
+            return [{"id": ",".join(i for i, _ in part), "error": str(e)[:160]}]
+        with ThreadPoolExecutor(max(1, len(got))) as ex:      # each claim is looked at again as soon as its sheet is back
+            got = list(ex.map(lambda x: confirm_leftover(model, src, fin, x, timeout, words) if x["size"] == "clear" else x, got))
+        for i, b in part if keep else []:
+            mine = [x for x in got if x["id"] == i and x["box"] == b]
+            if not any("confirm_error" in x for x in mine):
+                try:
+                    os.makedirs(keep, exist_ok=True)
+                    with open(name(i, b) + ".new", "w") as fh:
+                        json.dump([{k: v for k, v in x.items() if k not in ("id", "box")} for x in mine], fh, ensure_ascii=False)
+                    os.replace(name(i, b) + ".new", name(i, b))
+                except OSError:
+                    pass
+        return got
+    with ThreadPoolExecutor(READERS) as ex:
+        return out + [x for part in ex.map(ask, [items[at:at + 4] for at in range(0, len(items), 4)]) for x in part]
+
+
+def _source_beside(image: str) -> str:
+    d = os.path.dirname(os.path.abspath(image))
+    return next((p for p in (os.path.join(d, "source.png"), os.path.join(os.path.dirname(d), "source.png")) if os.path.exists(p)), "")
 
 
 def cmd_readback(a) -> None:
@@ -336,30 +684,62 @@ def cmd_readback(a) -> None:
             die(f'--effect takes "WORD@x0,y0,x1,y1", not {spec!r}')
     todo = [t for t in todo if _letters_only(t[1])]
     if not todo:
+        listed = sum(str(json.load(open(p))).count("'box'") for p in a.inventory or [])
+        if listed:
+            print(f"readback: UNCHECKED. The inventory lists {listed} box(es), but no effect among them has its English word under \"en\": add it and run this again")
         write_json({"model": a.model, "effects": [], "flags": 0}, a.out)
         print("readback: no English effect with letters to read back")
         return
-    results, flags, unsure = [], 0, 0
-    for eid, word, (x0, y0, x1, y1) in todo:
+    results, flags, unsure, tails = [], 0, 0, 0
+    keep = None if getattr(a, "again", False) or os.environ.get("MT_READ_KEEP") == "0" else os.path.join(os.path.dirname(os.path.abspath(a.out)), "readback.answers")
+    down: list = []
+
+    def crop_of(box) -> tuple:
+        x0, y0, x1, y1 = box
         px, py = max(40.0, a.pad * (x1 - x0)), max(40.0, a.pad * (y1 - y0))     # the English may overhang the source's box a little
-        cx0, cy0 = int(max(0, x0 - px)), int(max(0, y0 - py))
-        cx1, cy1 = int(min(w, x1 + px)), int(min(h, y1 + py))
-        if cx1 - cx0 < 8 or cy1 - cy0 < 8:
-            continue
+        return int(max(0, x0 - px)), int(max(0, y0 - py)), int(min(w, x1 + px)), int(min(h, y1 + py))
+
+    def letters_of(box) -> tuple:
+        cx0, cy0, cx1, cy1 = crop_of(box)
+        if down:                                            # each further call would wait out its retries (30 s) for the same answer
+            return None, down[0]
         scale = float(min(4.0, max(0.5, 1000.0 / max(cx1 - cx0, cy1 - cy0))))     # 4x, not 2x, for the small ones: at 2x a 35 px stacked CHEER was read as VROOM
-        view = ruler_view(img[cy0:cy1, cx0:cx1], 0, 0, scale, 100, False)
-        letters, why = None, ""
         try:
-            text = _ask(a.model, READBACK_PROMPT, view, a.timeout, "readback")
+            text = _ask(a.model, READBACK_PROMPT, ruler_view(img[cy0:cy1, cx0:cx1], 0, 0, scale, 100, False), a.timeout, "readback", keep)
             m = re.search(r"\[.*\]", text, re.S)
-            letters = json.loads(m.group(0)) if m else None
+            return (json.loads(m.group(0)) if m else None), ""
         except Exception as e:  # noqa: BLE001
             why = str(e)[:200]
+            if why.startswith("HTTP 503"):
+                down.append("reader unavailable: " + why[:120])
+            return None, why
+
+    source = a.source or _source_beside(a.image)
+    where: list = []
+    for path in a.inventory or []:
+        lettering_boxes(json.load(open(path)), where)
+    src = load_rgb(source) if source and where else None
+    todo = [t for t in todo if min(crop_of(t[2])[2] - crop_of(t[2])[0], crop_of(t[2])[3] - crop_of(t[2])[1]) >= 8]
+    # Until 2026-12-22 these were asked one after the other: 20 effects took two to three minutes a round, the longest wait of a group.
+    pool = ThreadPoolExecutor(READERS)
+    asked = [pool.submit(letters_of, t[2]) for t in todo]
+    strokes = (ThreadPoolExecutor(1).submit(find_leftovers, a.model, src, img, where, a.timeout,
+                                            [t for p in a.inventory or [] for t in lettering_words(json.load(open(p)))], keep)
+               if src is not None and src.shape == img.shape else None)
+    for (eid, word, (x0, y0, x1, y1)), ans in zip(todo, asked):
+        cx0, cy0, cx1, cy1 = crop_of((x0, y0, x1, y1))
+        letters, why = ans.result()
         res = judge_reading(word, letters if isinstance(letters, list) else [])
         res.update(id=eid, box=[int(x0), int(y0), int(x1), int(y1)], crop=[cx0, cy0, cx1, cy1], letters=letters)
         if why:
             res["error"] = why
+        res["tail"] = last_letter_tail(letters if isinstance(letters, list) else [])
         results.append(res)
+        if res["tail"]:
+            tails += 1
+            print(f"  {eid} {word}: TAIL. Its last letter is {res['tail']:g} times as long as any other: the source's long stroke (ー) is most likely "
+                  f"still hanging from it. Crop {res['crop']} at 2x beside the source. A stroke that follows the Japanese is a leftover, whoever "
+                  f"drew it: re-prompt so the letters run the stroke's whole length, each a step smaller, the last ending in a short point; or leave the spike's polygon out and re-composite with --reuse.")
         v = res["verdict"]
         if v == "OK":
             print(f"  {eid} {word}: OK")
@@ -377,5 +757,24 @@ def cmd_readback(a) -> None:
         else:
             unsure += 1
             print(f"  {eid} {word}: not read ({why or 'the reader listed no letters'}). Spell it back yourself from a 2x crop.")
-    write_json({"model": a.model, "effects": results, "flags": flags, "not_confirmed": unsure}, a.out)
-    print(f"readback ({a.model}): {len(results)} effect(s), {flags} OUT OF ORDER, {unsure} not confirmed -> {a.out}  (evidence, not a verdict)")
+    left: list = []
+    if results and not where:
+        print("readback: LEFTOVERS UNCHECKED. No effect or sign in the inventory has a kind (\"sfx\", \"sign\") and a \"box\" [x0,y0,x1,y1] on the source page: add them and run this again")
+    if strokes is not None and not down:
+        left = strokes.result()
+        for x in left:
+            if x.get("size") == "speck":
+                continue
+            if x.get("size") == "untouched":
+                print(f"  {x['id']}: still in Japanese, untouched. Right only if the brief says to leave it.")
+                continue
+            if x.get("error"):
+                print(f"  {x['id']}: leftovers not checked ({x['error']})")
+            else:
+                print(f"  {x['id']}: LEFTOVER JAPANESE? {x['what']}: {x['where']}. Crop {x['box']} at 3x beside the source. If a piece of the "
+                      f"original stroke is there, or the art is smeared or blank where the source has some, redo that patch: erase the original stroke (mt restore, with a mask that covers the whole stroke to its tip) and keep the English; if it is art, go on.")
+    n_left = sum(1 for x in left if x.get("size") == "clear")
+    write_json({"model": a.model, "effects": results, "flags": flags, "not_confirmed": unsure, "tails": tails, "leftovers": left, "looked_at": len(where)}, a.out)
+    if down:
+        print("  THE READER IS UNAVAILABLE (overloaded). Do not run readback again for this: spell each effect back yourself from a 2x crop and go on.")
+    print(f"readback ({a.model}): {len(results)} effect(s), {flags} OUT OF ORDER, {tails} with a TAIL, {n_left} with LEFTOVER strokes, {unsure} not confirmed -> {a.out}  (evidence, not a verdict)")

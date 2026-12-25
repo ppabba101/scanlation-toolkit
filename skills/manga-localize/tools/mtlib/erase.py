@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
+from . import ground
 from .common import (dilate, die, load_mask, load_rgb, parse_box, parse_color,
                      save_rgb)
 
@@ -68,6 +69,8 @@ def cmd_fill(a) -> None:
             patch = patch + rng.normal(0, min(noise_sd, 6.0), img.shape[:2])[..., None]
         alpha = _feather(blob, a.feather)
         out = out * (1 - alpha) + patch * alpha
+        if a.color == "auto" and not a.grain:
+            out[ground.speckle(img, col, blob, dilate(blob, 50) & ~m & (True if within is None else within))] = np.round(col)
         report.append((int(blob.sum()), tuple(int(v) for v in col)))
     save_rgb(out.clip(0, 255).astype(np.uint8), a.out)
     tones = sorted({c for _, c in report})

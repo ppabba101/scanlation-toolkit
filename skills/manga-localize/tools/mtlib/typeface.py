@@ -15,24 +15,27 @@ here, so Pillow's layout engine never decides where a letter goes.
 Not done here: substitutions (ligatures, contextual alternates), mark positioning, right-to-left text. The
 typesetter sets English in comic faces; a face that needs those is set without them, as it was before.
 
-TYPESETTER_VERSION is written into every letter report. It goes up whenever sizes or breaks can change for a
-job that has not changed:
+TYPESETTER_VERSION is written into every letter report. It goes up whenever sizes, breaks or the look of
+the letters can change for a job that has not changed:
   1  Pillow's own layout: no GPOS kerning without Raqm, whole-pixel advances
   2  this module: the face's pair kerning, exact advances, identical with or without Raqm
   3  the plain-stroke I inside words, in a face that carries one on its lowercase key (see capital_i)
   4  type is narrowed to 90% of its width at most (it was 85%, 75%, then 65%); past that a region does not fit
   5  a word is hyphenated only where both parts can be said; the lobes of a joined balloon share one size
      and keep a wider margin at the cut between them (joined.py)
+  6  sizes and breaks as in 5, the drawing is finer: each letter stands at its exact place, no longer at the
+     nearest whole pixel, which made the spaces between small letters uneven
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-TYPESETTER_VERSION = 5
+TYPESETTER_VERSION = 6
 
 _FONT_CACHE: dict = {}
 _FACES: dict = {}
@@ -223,19 +226,42 @@ def describe(path: str) -> str:
     return f.kerning if f.kerning != "none" else f"none ({f.why})"
 
 
+def _finer(size: float) -> int:
+    """How many times larger a line is drawn before it is brought down to its size. FreeType sets each letter on whole pixels and rounds its stems
+    to them; at the size of a page's speech that moved letters by up to a pixel and a half and left words unevenly spaced ("objec tion")."""
+    return max(1, min(8, int(round(256 / max(size, 1.0)))))
+
+
+def ink_box(font: ImageFont.FreeTypeFont, text: str) -> tuple[float, float, float, float]:
+    """The box of a string's ink from its origin on the baseline, as `draw_run` draws it: not rounded to whole pixels, as Pillow's box at the size itself is."""
+    k = _finer(font.size)
+    return tuple(v / k for v in font_at(font.path, font.size * k).getbbox(text, anchor="ls"))
+
+
 def draw_run(d, x: float, base: float, text: str, font: ImageFont.FreeTypeFont, fill: tuple,
              stroke_width: int = 0, stroke_fill: tuple | None = None, tracking: float = 0.0) -> float:
     """Draw one line with its left end at x on the baseline `base`; returns its width. `fill` and `stroke_fill`
     are RGB. Every outline is drawn before any letter, so a letter's outline never covers its neighbour."""
     xs, total = face(font.path).pen(text, font.size, tracking)
-    if stroke_width and stroke_fill is not None:
+    if not text.strip():
+        return total
+    k = _finer(font.size)
+    big = font_at(font.path, font.size * k)
+    asc, desc = big.getmetrics()
+    pad = int(font.size) + int(stroke_width) + 2                    # letters can lean out of their own width
+    ox, oy = math.floor(x) - pad, math.floor(base) - asc // k - pad
+    size = (int(total) + 2 * pad + 2, asc // k + desc // k + 2 * pad + 2)
+
+    def lay(width: float, colour: tuple) -> None:
+        m = Image.new("L", (size[0] * k, size[1] * k), 0)
+        md = ImageDraw.Draw(m)
         for ch, cx in zip(text, xs):
             if ch.strip():
-                d.text((x + cx, base), ch, font=font, fill=stroke_fill + (255,), anchor="ls",
-                       stroke_width=stroke_width, stroke_fill=stroke_fill + (255,))
-    for ch, cx in zip(text, xs):
-        if ch.strip():
-            d.text((x + cx, base), ch, font=font, fill=fill + (255,), anchor="ls")
+                md.text(((x + cx - ox) * k, (base - oy) * k), ch, font=big, fill=255, anchor="ls", stroke_width=width * k, stroke_fill=255)
+        d.bitmap((ox, oy), m.reduce(k) if k > 1 else m, fill=colour + (255,))
+    if stroke_width and stroke_fill is not None:
+        lay(stroke_width, stroke_fill)
+    lay(0, fill)
     return total
 
 

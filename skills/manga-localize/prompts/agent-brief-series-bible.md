@@ -13,7 +13,7 @@ per chapter. The tool is `python <skill folder>/tools/mt.py`.
 The operator of this run is responsible for having the right to work on these pages.
 The job runs unattended: put doubts in your report instead of asking. Nothing is
 published or committed; do not open anything outside those two folders and the skill
-folder. You call no model tool: `grid` and `crop` are local.
+folder. You call no model tool: `grid` and `crop` are local. You may search the web for what the series refers to (a real place, a period, a craft, a dialect, the usual spelling of a real name); not for a translation of it or for its later story.
 
 1. Read the first three chapters in full (grid, then crops), and one chapter in ten after
    that at a skim: enough to meet the cast, the settings and the lettering the series

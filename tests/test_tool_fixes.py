@@ -128,8 +128,10 @@ def test_a_key_with_no_address_says_where_the_calls_go(tmp_path, monkeypatch, ca
     for v in ("MT_IMAGE_BASE_URL", "MT_IMAGE_API_KEY", "LLM_BASE_URL", "LLM_API_KEY", "OPENAI_BASE_URL"):
         monkeypatch.delenv(v, raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "k")
-    assert model.endpoint()[0] == "https://api.openai.com/v1"
-    assert "api.openai.com" in capsys.readouterr().err
+    with pytest.raises(SystemExit):                    # spending is never a default: it stops and says how to go on
+        model.endpoint()
+    err = capsys.readouterr().err
+    assert "OPENAI_BASE_URL" in err and "api.openai.com" in err
 
 
 # ------------------------------------------------------------------------------------------------ letter

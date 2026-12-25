@@ -26,6 +26,12 @@ import json
 import os
 import sys
 
+_here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "manga-localize", "tools")
+if os.path.exists(os.path.join(_here, "findpython.py")):                    # this skill may also be used alone
+    sys.path.insert(0, _here)
+    import findpython  # noqa: E402
+    findpython.need()
+
 import cv2
 import numpy as np
 from PIL import Image
@@ -499,7 +505,14 @@ def clean_bw(rgb: np.ndarray, o) -> tuple[np.ndarray, dict]:
             paper = paper * (1.0 - tone)
         dark = flat[flat < 0.45]
         ink = float(np.percentile(dark, 35)) if dark.size > 200 else 0.16
-        bp = min(ink + o.black_margin, 0.36)
+        bp = min(ink + (0.06 if o.black_margin is None else o.black_margin), 0.36)
+        if o.black_margin is None:
+            # Solid black is not one value either. JPEG noise and a mottled print spread it, and what lies above the
+            # black point comes out of the network as white pinpricks in black hair. So the point goes above nearly all
+            # of the page's solid black: pixels with only dark ones around them, which the holes of a dark tone are not.
+            solid = flat[cv2.dilate(flat, np.ones((7, 7))) < 0.45]
+            if solid.size > 2000:
+                bp = float(np.clip(np.percentile(solid, 99), bp, 0.36))
         # The white point is not one number. On bare paper everything within `white_margin` of paper is grain and
         # goes to white. On a screentone that same range IS the tone, so there only true paper white clips.
         # How far below paper still counts as white is MEASURED, not fixed. Grainy yellowed stock needs a wide band
@@ -990,7 +1003,7 @@ def cmd_sheet(a) -> None:
 
 def add_options(s) -> None:
     s.add_argument("--white-margin", type=float, default=None, help="how far below bare paper still counts as white (0.10 = the top 10%%); default: measured from each page's paper noise, 0.025 to 0.10")
-    s.add_argument("--black-margin", type=float, default=0.06, help="how far above the page's ink level still counts as black")
+    s.add_argument("--black-margin", type=float, default=None, help="how far above the page's ink level still counts as black; default: measured from the page's solid blacks, at least 0.06")
     s.add_argument("--gamma", type=float, default=1.0)
     s.add_argument("--denoise", type=float, default=0.0, help="strength of smoothing before levels on bw pages (0 = off)")
     s.add_argument("--colour-denoise", type=float, default=8.0, help="strength of smoothing on colour pages (0 = off); 8 is what lets the upscaler flatten a coarse print screen")

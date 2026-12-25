@@ -22,8 +22,8 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from . import lobes
-from .common import die, dilate, erode, fill_holes, gray, load_rgb, save_mask, save_rgb, tint, write_json
+from . import dotted, ground, lobes, way
+from .common import nz, die, dilate, erode, fill_holes, gray, load_rgb, save_mask, save_rgb, tint, write_json
 from . import budget
 from .view import LABEL_GAP, _font, ruler_view, save_view
 
@@ -65,6 +65,11 @@ def _find_balloon(g: np.ndarray, box, cut: bool = False, reach: float = 1.3) -> 
     ring[max(0, y0 - 4):min(H, y1 + 4), max(0, x0 - 4):min(W, x1 + 4)] = True
     ring[y0 + 3:y1 - 3, x0 + 3:x1 - 3] = False
     ground = float(np.median(g[ring])) if ring.any() else float(np.median(g[y0:y1, x0:x1]))
+    # A caption strip hardly wider than its text: the ring already lies on the dark or toned panel round it. What is
+    # mostly white inside is neither light lettering on black nor text on tone, so the strip's own paper counts.
+    inside = g[y0:y1, x0:x1]
+    if ground < 225 and inside.size and float((inside > 235).mean()) > 0.75:
+        ground = float(np.median(inside[inside > 235]))
     light_on_dark = ground < 128
     t, _ = cv2.threshold(sub, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     info = {"ground": round(ground), "light_on_dark": light_on_dark}
@@ -75,19 +80,20 @@ def _find_balloon(g: np.ndarray, box, cut: bool = False, reach: float = 1.3) -> 
     n, lab, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
     bx0, by0, bx1, by1 = x0 - lx0, y0 - ly0, x1 - lx0, y1 - ly0
     cand_ids = []
+    in_box = np.bincount(lab[max(0, by0):by1, max(0, bx0):bx1].ravel(), minlength=n)      # counted once for all marks: a toned page has thousands
     for i in range(1, n):
         cx, cy, cw, ch, area = (int(stats[i, k]) for k in (0, 1, 2, 3, 4))
         if area < 3:
             continue
         # most of a character lies inside the box even when the box clips it; a piece of
         # broken outline beside the box lies mostly in the padding
-        inside = int((lab[max(0, by0):by1, max(0, bx0):bx1] == i).sum())
-        if inside < 0.5 * area:
+        if in_box[i] < 0.5 * area:
             continue
         # text is real ink, far from the paper's tone; screentone and grey art are not
         # judge by the darkest part of the mark: small anti-aliased type averages grey but still
         # has a dark core; screentone dots and grey art have none
-        vals = sub[lab == i]
+        here = np.s_[cy:cy + ch, cx:cx + cw]
+        vals = sub[here][lab[here] == i]
         core_v = float(np.percentile(vals, 90 if light_on_dark else 10))
         if (light_on_dark and core_v < ground + 110) or (not light_on_dark and core_v > ground - 110):
             continue
@@ -103,13 +109,9 @@ def _find_balloon(g: np.ndarray, box, cut: bool = False, reach: float = 1.3) -> 
     # joined to it as one ink component, and would otherwise be kept as "outline"
     core = erode(inbox, 2) if cut else np.zeros(sub.shape, bool)
     edge_core = erode(inbox, 2)
-    crossing = 0
-    for i in range(1, n):
-        if i in cand_ids:
-            continue
-        m = lab == i
-        if (m & edge_core).any() and int(stats[i, cv2.CC_STAT_AREA]) >= 3:
-            crossing += int((m & edge_core).sum())
+    over = np.bincount(lab[edge_core], minlength=n)
+    over[[0, *cand_ids]] = 0
+    crossing = int(over[stats[:, cv2.CC_STAT_AREA] >= 3].sum())
     region_sub, how = None, ""
     radii = (2, 3, 5, 8) if light_on_dark else (0, 2, 3, 5, 8)
     for r in radii:
@@ -178,13 +180,15 @@ def _find_balloon(g: np.ndarray, box, cut: bool = False, reach: float = 1.3) -> 
     over_art = np.zeros(sub.shape, bool)
     near = dilate(region_sub, 3)              # text in a strip barely taller than itself touches its edges
     for i in cand_ids:
-        m = lab == i
-        frac = float((m & near).sum()) / max(1, int(m.sum()))
+        cx, cy, cw, ch, area = (int(v) for v in stats[i])
+        here = np.s_[cy:cy + ch, cx:cx + cw]
+        m = lab[here] == i
+        frac = float((m & near[here]).sum()) / max(1, area)
         if frac >= 0.6:
-            keep |= m
+            keep[here] |= m
         else:
-            stray += int(m.sum())
-            over_art |= m
+            stray += area
+            over_art[here] |= m
     text[ly0:ly1, lx0:lx1] = keep
     if stray > 40:
         info["stray"] = stray
@@ -195,6 +199,127 @@ def _find_balloon(g: np.ndarray, box, cut: bool = False, reach: float = 1.3) -> 
         oa[ly0:ly1, lx0:lx1] = over_art
         info["over_art"] = oa
     return region, text, info
+
+
+def soft_shadow(img: np.ndarray, tone: np.ndarray, paint: np.ndarray, interior: np.ndarray, reach: float = 24) -> np.ndarray:
+    """The pale blur, shadow or glow that hangs on the lettering of a balloon: too light to be found as ink, and left behind it reads as a ghost of the source.
+
+    Only on an even ground (a drawn page in digital colour, a well cleaned scan), where anything off the ground's colour is something. What reaches the
+    balloon's rim, or runs further from the letters than a shadow does, is shading of the balloon and stays."""
+    none = np.zeros(paint.shape, bool)
+    inner = erode(interior, 3)
+    off = np.abs(img.astype(np.int16) - np.round(tone).astype(np.int16)).max(axis=2)
+    away = inner & ~dilate(paint, reach)
+    if away.sum() < 50 or (off[away] <= 3).mean() < 0.9:
+        return none
+    n, lab = cv2.connectedComponents(((off > 4) & inner | paint & interior).astype(np.uint8), connectivity=8)
+    if n < 2:
+        return none
+    ok = np.zeros(n, bool)
+    ok[np.unique(lab[paint & interior])] = True
+    ok[np.unique(lab[(~paint) & ((inner & ~erode(interior, 4.5)) | ~dilate(paint, reach))])] = False
+    ok[0] = False
+    return ok[lab] & ~paint
+
+
+def white_letters(img, box, text) -> np.ndarray | None:
+    """A caption in plain white over a picture that is light in one place and dark in another: no one ground to tell the letters from, so half of them were missed, or
+    all. What they share is their colour. Returned only when it accounts for clearly more of the box than what was found."""
+    x0, y0, x1, y1 = box
+    sub = img[y0:y1, x0:x1]
+    if min(sub.shape[:2]) < 10 or np.median(sub.min(axis=2)) > 200:                     # on paper there is nothing to see in white
+        return None
+    pure = sub.min(axis=2) >= 236
+    n, lab, st, _ = cv2.connectedComponentsWithStats(pure.astype(np.uint8), connectivity=8)
+    h, w = pure.shape
+    keep = [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= 5 and st[i, cv2.CC_STAT_WIDTH] <= max(1.6 * h, 0.3 * w)]
+    m = np.isin(lab, keep)
+    if not 0.03 <= m.mean() <= 0.5:
+        return None
+    wide = lambda a: float(cv2.dilate(a.any(axis=0).astype(np.uint8)[None], np.ones((1, 9), np.uint8)).mean())      # noqa: E731  how much of the box's width it accounts for
+    if wide(m) < 0.8 or wide(m) < wide(text[y0:y1, x0:x1]) + 0.1:
+        return None
+    out = np.zeros(img.shape[:2], bool)
+    soft = sub.min(axis=2) >= 170                                                       # the anti-aliased rim of the same strokes
+    out[y0:y1, x0:x1] = m | (soft & dilate(m, 1.5))
+    return out
+
+
+def elsewhere(img, box, taken) -> tuple | None:
+    """A reader's box with nothing in it: the caption is often a little higher or lower on the same picture. The nearest place where a box of this size holds white
+    lettering and no other region is."""
+    H, W = img.shape[:2]
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    for d in range(max(4, h // 4), 6 * h, max(4, h // 6)):
+        for y in (y0 + d, y0 - d):
+            for x in (x0, x0 - w // 8, x0 + w // 8):
+                b = (max(0, x), y, min(W, x + w), y + h)
+                if y < 0 or y + h > H or any(min(b[2], t[2]) > max(b[0], t[0]) and min(b[3], t[3]) > max(b[1], t[1]) for t in taken):
+                    continue
+                m = white_letters(img, b, np.zeros((H, W), bool))
+                if m is None:
+                    continue
+                top = max(0, y - h - 4)                          # the whole height of the line, not the slice first met
+                rows = np.flatnonzero((img[top:y + 2 * h + 4, b[0]:b[2]].min(axis=2) >= 236).mean(axis=1) > 0.01) + top
+                run = [r for r in np.split(rows, np.flatnonzero(np.diff(rows) > 4) + 1) if len(r) and r[0] <= y + h and r[-1] >= y]
+                if run:
+                    best = max(run, key=len)
+                    return b[0], max(0, int(best[0]) - 3), b[2], min(H, int(best[-1]) + 4)
+    return None
+
+
+def caption_room(img, box) -> np.ndarray:
+    """Where a caption on a picture may stand: its own height, and to both sides as far as the picture goes, since English words want more width than Korean ones."""
+    H, W = img.shape[:2]
+    x0, y0, x1, y1 = (int(v) for v in box)
+    white = (img[y0:y1].min(axis=2) >= 246).mean(axis=0) > 0.8                           # the paper beside the picture
+    a, b = x0, x1
+    while a > 12 and not white[a - 12] and x0 - a < (x1 - x0):
+        a -= 1
+    while b < W - 12 and not white[b + 11] and b - x1 < (x1 - x0):
+        b += 1
+    out = np.zeros((H, W), bool)
+    out[max(0, y0 - 6):y1 + 6, max(0, min(a, x0 - 6)):max(b, x1 + 6)] = True
+    return out
+
+
+def beside(g, interior, text, others, paper, light) -> tuple | None:
+    """The box of lettering in the balloon that is nobody's region: a row of marks about as tall as each other, well inside the outline. The clean English that a
+    comic prints under a mangled line was covered by the new text, because the whole balloon counted as free."""
+    if text.sum() < 12:
+        return None
+    n, _, st, _ = cv2.connectedComponentsWithStats(text.astype(np.uint8), connectivity=8)
+    hs = sorted(int(st[i, cv2.CC_STAT_HEIGHT]) for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= 6)
+    tall = hs[int(0.8 * (len(hs) - 1))] if hs else 0
+    ink = (g > paper + 70) if light else (g < paper - 70)
+    left = ink & erode(interior, 5) & ~dilate(text, 3) & ~others
+    n, _, st, _ = cv2.connectedComponentsWithStats(left.astype(np.uint8), connectivity=8)
+    M = [st[i] for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= 6 and 0.2 * tall <= st[i, cv2.CC_STAT_HEIGHT] <= 1.4 * tall and st[i, cv2.CC_STAT_WIDTH] <= 3 * tall]
+    if len(M) < 5:
+        return None
+    mid = [m[1] + m[3] / 2 for m in M]                                       # letters stand in rows; hatching and sweat drops do not
+    h = float(np.median([m[3] for m in M]))
+    row = max(([m for m, y in zip(M, mid) if abs(y - c) <= 0.6 * h] for c in mid), key=len)
+    if len(row) < 5 or len(row) < 0.35 * len(M):
+        return None
+    return min(m[0] for m in M), min(m[1] for m in M), max(m[0] + m[2] for m in M), max(m[1] + m[3] for m in M)
+
+
+def room_beside(interior, text, stays) -> np.ndarray:
+    """The part of the balloon on the text's side of the lettering that stays; the whole of it where neither is clearly above, below or beside the other."""
+    ys, xs = np.nonzero(text)
+    x0, y0, x1, y1 = stays
+    cut = interior.copy()
+    if y0 >= ys.max() - 1:
+        cut[(ys.max() + 1 + y0) // 2:] = False
+    elif y1 <= ys.min() + 1:
+        cut[:(ys.min() + y1) // 2 + 1] = False
+    elif x0 >= xs.max() - 1:
+        cut[:, (xs.max() + 1 + x0) // 2:] = False
+    elif x1 <= xs.min() + 1:
+        cut[:, :(xs.min() + x1) // 2 + 1] = False
+    return cut
 
 
 def cmd_balloons(a) -> None:
@@ -264,6 +389,26 @@ def cmd_balloons(a) -> None:
                     interior, text, info = i2, t2, inf2
                     info["shape_note"] = (info["shape_note"] + "; " if info.get("shape_note") else "") + f"balloon found on a wider look ({reach}x the text box)"
                     break
+        if text.sum() < 12:
+            # Dark red on black or yellow on white is all but gone in grey: look where the colours still part.
+            for one in (img.max(axis=2), img.min(axis=2)):
+                i2, t2, inf2 = _find_balloon(one, bx, cut=bool(r.get("cut")))
+                if t2.sum() > max(11, text.sum()):
+                    interior, text, info = i2, t2, inf2
+                    info["shape_note"] = (info["shape_note"] + "; " if info.get("shape_note") else "") + "coloured lettering, found by its colour: hardly to be seen in grey"
+        white, moved = white_letters(img, bx, text), None
+        if white is None and text.sum() < 12:
+            moved = elsewhere(img, bx, [x["box"] for x in regions if x is not r and x.get("box")])
+            if moved:
+                bx, white = moved, white_letters(img, moved, text)
+        if white is None and info.get("light_on_dark") and not info.get("fallback") and interior.sum() > 5 * (bx[2] - bx[0]) * (bx[3] - bx[1]) \
+                and ground.kind(img, dilate(text, 9) & ~dilate(text, 4) & interior) != "even":
+            more = white_letters(img, bx, np.zeros_like(text))          # the "balloon" is the whole picture
+            white = text if more is None else text | more
+        if white is not None:
+            free, text = caption_room(img, bx), white
+            interior = free
+            info = {**info, "fallback": True, "light_on_dark": True, "crossing": 0, "stray": 0, "over_art": None, "shape_note": "white letters over a picture" + (f"; its box was wrong, the lettering is at {list(map(int, bx))}" if moved else "")}
         found[r["id"]] = [interior, text, info]
     # Regions whose interiors overlap. Two balloons drawn touching, open where they meet, are one piece
     # of paper: each region's flood ran through the opening into the other lobe, and English centred in
@@ -275,6 +420,22 @@ def cmd_balloons(a) -> None:
             note = (f"in ONE balloon with {', '.join(mk['shares_balloon_with'])}, no neck between them: if it is one balloon, "
                     f"give it one region; as listed, each was given the part nearest its own lettering")
             found[k][2]["shape_note"] = (found[k][2]["shape_note"] + "; " if found[k][2].get("shape_note") else "") + note
+    for k, v in found.items():
+        if k in join_marks or v[2].get("fallback") or v[2].get("light_on_dark"):
+            continue
+        two = lobes.two_texts(v[0], v[1])
+        if two:
+            note = (f"its Japanese stands in BOTH HALVES of a two-part balloon, {two['boxes'][0]} and {two['boxes'][1]}: where these are two texts, or a sentence "
+                    f"with a pause between, list each as a region of its own and `letter` sets them together, each in its half")
+            v[2]["shape_note"] = (v[2]["shape_note"] + "; " if v[2].get("shape_note") else "") + note
+    # A dotted or dashed outline does not stop the search, which then took the paper outside for balloon.
+    for k, v in found.items():
+        z = None if v[2].get("light_on_dark") else dotted.inside(g, v[0], v[1])
+        if z is not None:
+            v[2]["shape_note"] = (v[2]["shape_note"] + "; " if v[2].get("shape_note") else "") + f"dotted outline: the inside was cut along it ({int(v[0].sum())} to {int(z.sum())} px)"
+            v[0] = z
+    letters = {k: dilate(v[1], 2) for k, v in found.items()}
+    others = {k: np.any([m for j, m in letters.items() if j != k], axis=0) if len(letters) > 1 else np.zeros((H, W), bool) for k in letters}
     all_text = np.zeros((H, W), bool)
     over_art_all = np.zeros((H, W), bool)
     edges = np.zeros((H, W), bool)
@@ -323,8 +484,16 @@ def cmd_balloons(a) -> None:
         fill_tone = float(np.median(g[ring_px])) if ring_px.sum() > 20 else info["ground"]
         toned = (not info["light_on_dark"]) and ((ring_px.sum() > 50 and grey_frac > 0.18)
                                                  or info["ground"] < 225 or fill_tone < 225)
+        # The pixels close round the letters say more than that: a tinted balloon or a black one in one even colour wants the flat fill, and pale
+        # letters over a picture (a caption on a photo, a title on a painted sky) do not. Those were painted over in one dark tone.
+        under = ground.kind(img, dilate(text, 9) & ~dilate(text, 4) & interior & ~others.get(rid, text))
+        if under == "even":
+            toned = False
+        elif info["light_on_dark"] or under == "smooth":
+            toned = True
         if toned:
-            flags.append("ground is toned or drawn: erased with LaMa instead of a flat fill; check it")
+            flags.append("the ground is a smooth run of colour: carried on under the letters" if under == "smooth" else
+                         "ground is toned or drawn: erased with LaMa instead of a flat fill; check it")
         # Reading aids and dots the box missed. A box drawn round the main columns leaves the
         # small characters beside them (ruby), a trailing dot, a dash; they stay on the page as
         # leftover Japanese. Inside a white balloon, any small dark mark close to the removed
@@ -347,7 +516,7 @@ def cmd_balloons(a) -> None:
                     # judge the whole mark, not the part of it that falls inside the zone
                     wid = int(np.bincount(whole[labl == i]).argmax())
                     wm = whole == wid
-                    wys, wxs = np.nonzero(wm)
+                    wys, wxs = nz(wm)
                     if wm.sum() <= 0.3 * glyph * glyph and max(wxs.max() - wxs.min(), wys.max() - wys.min()) + 1 <= 0.62 * glyph:   # a reading aid is half a character; an arrow's shaft is not
                         if not (text & wm).all():
                             swept += int((wm & ~text).sum())
@@ -362,8 +531,15 @@ def cmd_balloons(a) -> None:
                     flags.append(f"also cleared {swept} px of small marks beside the text, {swept / max(1, own_px):.0%} of the lettering "
                                  f"itself (reading aids, dots): check nothing drawn was taken")
         info["ink_px"] = int(text.sum())
+        stays = None if info.get("fallback") or toned else beside(g, interior, text, others.get(rid, text), info["ground"], info["light_on_dark"])
+        if stays:
+            interior, box = room_beside(interior, text, stays), [int(v) for v in stays]
+            flags.append(f"other lettering stays in this balloon at {box} (English the artist printed?): the text is set in the part where the "
+                         f"{way.language()} stood; if it has to go too, list it as a region")
         tmask = dilate(text, 2.0)
         grow = 3.0 if info["light_on_dark"] else 1.5
+        if toned and info["light_on_dark"]:
+            grow += 4.0                      # pale letters on a picture nearly always have a soft dark shadow, and what is left of it becomes a smear
         paint = dilate(tmask, grow)
         ring = interior & ~dilate(tmask, grow + 2)
         tone = np.median(img[ring], axis=0) if ring.sum() > 20 else np.array([info["ground"]] * 3, float)
@@ -385,6 +561,11 @@ def cmd_balloons(a) -> None:
             job["regions"].append(entry)
             rows.append((rid, f"text {info['ink_px']} px; interior {int(interior.sum())} px", "; ".join(flags)))
             continue
+        shadow = soft_shadow(img, tone, paint, interior)
+        if shadow.sum() >= 0.1 * own_px and shadow.sum() >= 30:
+            paint |= dilate(shadow, 1.5) & interior
+            flags.append(f"the lettering has a soft shadow or blur ({int(shadow.sum())} px), cleared with it: give the English the same "
+                         f"(\"streak\", \"shadow\" or \"glow\" on the region), and compare at 3x")
         if r.get("cut"):
             # Text that touched the outline was cut out of it. A flat fill there leaves a bite
             # in the balloon's line; let LaMa carry the line across the gap instead.
@@ -396,7 +577,10 @@ def cmd_balloons(a) -> None:
         alpha = cv2.GaussianBlur(paint.astype(np.float32), (0, 0), 0.7)
         alpha = np.maximum(alpha, paint.astype(np.float32))
         alpha = np.where(alpha < 0.03, 0.0, alpha)[..., None]   # no faint tail past the declared area
+        grain = ground.speckle(img, tone, paint, erode(interior, 3))
         out = out * (1 - alpha) + tone.astype(np.float32) * alpha
+        out[grain] = np.round(tone)
+        all_text |= grain
         save_mask(tmask, os.path.join(base, "masks", f"{rid}.text.png"))
         save_mask(interior, os.path.join(base, "masks", f"{rid}.int.png"))
         entry["shape"] = {"mask": f"masks/{rid}.int.png"}
